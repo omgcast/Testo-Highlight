@@ -1,4 +1,4 @@
--- Testo Highlight 2.9. No casting or key rebinding in the addon.
+-- Testo Highlight 3.0. No casting or key rebinding in the addon.
 local packet = {72513941,62948173,35719247,0,0,0,0,0,0,91372651}
 TestoHighlightPacket = packet
 local bars = {"Action","MultiBarBottomLeft","MultiBarBottomRight","MultiBarRight",
@@ -254,7 +254,7 @@ end
 packet[11]=290031
 for i=1,#buttons do packet[11+i]=0 end
 -- 108 mana %, 109 Holy Power (both +1, zero means unavailable).
--- 110..173 public helpful aura IDs, 174 closing tick.
+-- 110..173 public helpful aura IDs followed by name tokens, 174 closing tick.
 for i=108,174 do packet[i]=0 end
 local function resources()
     local mana,max=query(UnitPower,"player",0),query(UnitPowerMax,"player",0)
@@ -276,16 +276,59 @@ local function directAura(api,id)
     local actual=public(aura.spellId)
     if actual and actual~=id then return end
     if public(aura.isHelpful)==false or public(aura.isHarmful)==true then return end
-    return id
+    return id,aura
 end
 
 local function packSlots(...)
     return {count=select("#",...),...}
 end
+-- Keep all intermediate integers exact in Lua 5.1 doubles. See conditions.name_token.
+local nameCache={}
+local function lowerRussian(pair)
+    local a,b=pair:byte(1,2)
+    if a==208 then
+        if b==129 then return string.char(209,145) end
+        if b>=144 and b<=159 then return string.char(208,b+32) end
+        if b>=160 and b<=175 then return string.char(209,b-32) end
+    end
+    return pair
+end
+local function nameToken(name)
+    if type(name)~="string" or name=="" then return end
+    if nameCache[name] then return nameCache[name] end
+    local text=name:gsub("\194\160"," "):gsub("%s+"," "):gsub("^ ",""):gsub(" $","")
+    text=text:lower():gsub("[\208\209][\128-\191]",lowerRussian)
+    local token=1
+    for i=1,#text do token=(token*251+text:byte(i))%17592186044399 end
+    token=17592186044416+token
+    nameCache[name]=token
+    return token
+end
+local visibleNames={}
 local function helpful()
     local api=C_UnitAuras
     if not api then return end
     local seen,n={},109
+    local names,byID={},{}
+    local function remember(aura,id)
+        local name=public(aura.name)
+        if not name and id then
+            name=byID[id] or query(C_Spell and C_Spell.GetSpellName,id)
+        end
+        if name and id then byID[id]=name end
+        local token=nameToken(name)
+        if token then names[token]=name end
+        return token
+    end
+    local function finish(idsComplete,namesComplete)
+        visibleNames=names
+        for token in pairs(names) do
+            if n>=173 then return idsComplete,false end
+            n=n+1
+            packet[n]=token
+        end
+        return idsComplete,namesComplete
+    end
     local function add(id)
         if type(id)=="number" and id>0 and id<=2147483647 and not seen[id] and n<173 then
             seen[id]=true
@@ -294,8 +337,8 @@ local function helpful()
         end
     end
     for id in pairs(watched) do
-        local ok,value=pcall(directAura,api,id)
-        if ok then add(value) end
+        local ok,value,aura=pcall(directAura,api,id)
+        if ok and value then add(value) remember(aura,value) end
     end
     -- Enumerate current public effects immediately, even before a profile reload.
     if api.GetAuraSlots and api.GetAuraDataBySlot then
@@ -303,23 +346,29 @@ local function helpful()
         if slots[1] then
             for i=3,slots.count do
                 local aura=query(api.GetAuraDataBySlot,"player",slots[i])
-                if aura then add(public(aura.spellId)) end
+                if aura then
+                    local id=public(aura.spellId)
+                    add(id)
+                    remember(aura,id)
+                end
             end
         end
     end
-    if not api.GetAuraDataByIndex then return end
-    local complete=true
+    if not api.GetAuraDataByIndex then return finish(false,false) end
+    local complete,namesComplete=true,true
     for i=1,128 do
         if n==173 then return false end
         local ok,aura=pcall(api.GetAuraDataByIndex,"player",i,"HELPFUL")
         if ok and not secret(aura) then
-            if not aura then return complete end
+            if not aura then return finish(complete,namesComplete) end
             local id=public(aura.spellId)
+            if not remember(aura,id) then namesComplete=false end
             if not id or id<=0 then complete=false else add(id) end
         else
-            complete=false
+            complete,namesComplete=false,false
         end
     end
+    return finish(false,false)
 end
 local function publishFeedback(tick)
     for i,entry in ipairs(buttons) do
@@ -328,11 +377,12 @@ local function publishFeedback(tick)
     end
     for i=108,173 do packet[i]=0 end
     pcall(resources)
-    local ok,complete=pcall(helpful)
+    visibleNames={}
+    local ok,complete,namesComplete=pcall(helpful)
     local stagger=query(UnitStagger,"player")
     if type(stagger)~="number" or stagger<0 or stagger>1000000000 then stagger=-1 end
     -- Upper digits carry public stagger damage + 1 and a complete-scan bit.
-    packet[11]=290031+1000000*(2*(math.floor(stagger)+1)+(ok and complete and 1 or 0))
+    packet[11]=(ok and namesComplete and 300032 or 300031)+1000000*(2*(math.floor(stagger)+1)+(ok and complete and 1 or 0))
     packet[174]=tick
 end
 
@@ -362,10 +412,10 @@ SlashCmdList.TESTOHIGHLIGHT=function(msg)
         watched[id]=true
         print("Watching buff",id,"until reload")
     end
-    print("Testo Highlight 2.9 | tick",packet[4],"slot",packet[6],"spell",packet[8])
+    print("Testo Highlight 3.0 | tick",packet[4],"slot",packet[6],"spell",packet[8])
     local buffs={}
     for i=110,173 do
-        if packet[i]>0 then
+        if packet[i]>0 and packet[i]<=2147483647 then
             local id=packet[i]
             local name=query(C_Spell and C_Spell.GetSpellName,id)
             buffs[#buffs+1]=(name or "?").." ("..id..")"
@@ -373,6 +423,10 @@ SlashCmdList.TESTOHIGHLIGHT=function(msg)
     end
     print("Mana %",packet[108]-1,"Holy Power",packet[109]-1,"(-1 = unknown)")
     print("Buffs",table.concat(buffs,", "))
+    local labels={}
+    for _,name in pairs(visibleNames) do labels[#labels+1]=name end
+    table.sort(labels)
+    print("Buff names",table.concat(labels,", "))
     local ids={}
     for id in pairs(watched) do ids[#ids+1]=id end
     table.sort(ids)
