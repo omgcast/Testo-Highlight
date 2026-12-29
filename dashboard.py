@@ -1,0 +1,579 @@
+"""Portable Tk dashboard. Widget state lives in the controller across redraws."""
+import tkinter as tk
+import os
+from tkinter import ttk
+from types import SimpleNamespace
+from messages import translate
+
+PALETTES = {
+    # window, surface, border, ink, secondary text, input, button, hover, action, action text, accent
+    "dark": ("#0e1422","#171f30","#344259","#f1f6ff","#a8bbd6","#101727","#243c63","#335583","#2462d7","#ffffff","#85b7ff"),
+    "light": ("#ffffff","#ffffff","#181818","#101010","#494949","#ffffff","#e4e4e4","#cecece","#bcbcbc","#000000","#181818"),
+    "pink": ("#ffe2ee","#fff0f6","#bf7296","#000000","#180a11","#fffbfd","#e969a4","#fa9dc7","#db508f","#000000","#220612"),
+}
+SWATCHES = {"dark":"#2766de","light":"#ffffff","pink":"#e54c96"}
+
+
+class Line(tk.StringVar):
+    def __init__(self,app,text):
+        self.app=app
+        super().__init__(app.root)
+        self.set(text)
+
+    def set(self,text):
+        self.raw=text
+        super().set(translate(text,self.app.library.lang))
+
+
+class Tip:
+    def __init__(self,widget,text):
+        self.widget,self.text=widget,text
+        self.timer=self.window=None
+        widget.bind("<Enter>",self.start,add="+")
+        for event in ("<Leave>","<ButtonPress>","<Destroy>","<FocusOut>"):
+            widget.bind(event,self.hide,add="+")
+
+    def start(self,event):
+        self.hide()
+        self.timer=self.widget.after(420,self.show)
+
+    def show(self):
+        self.timer=None
+        w=self.widget
+        self.window=top=tk.Toplevel(w)
+        top.withdraw()
+        top.overrideredirect(True)
+        top.attributes("-topmost",True)
+        tk.Label(top,text=self.text() if callable(self.text) else self.text,wraplength=310,justify="left",font=("Segoe UI",10),
+                 bg="#192236",fg="white",padx=11,pady=8).pack()
+        top.update_idletasks()
+        x=min(w.winfo_pointerx()+12,w.winfo_screenwidth()-top.winfo_reqwidth()-6)
+        y=w.winfo_pointery()+20
+        if y+top.winfo_reqheight()>w.winfo_screenheight():
+            y=w.winfo_pointery()-top.winfo_reqheight()-10
+        top.geometry(f"+{max(0,x)}+{max(0,y)}")
+        top.deiconify()
+
+    def hide(self,event=None):
+        if self.timer:
+            self.widget.after_cancel(self.timer)
+            self.timer=None
+        if self.window:
+            self.window.destroy()
+            self.window=None
+
+
+class Meter(tk.Canvas):
+    def __init__(self,parent,p):
+        super().__init__(parent,height=7,bg=p.button,bd=0,highlightthickness=0)
+        self.fill=self.create_rectangle(0,0,0,7,fill=p.accent,outline="")
+        self.value=0
+        self.bind("<Configure>",lambda _: self.paint(self.value))
+
+    def paint(self,value):
+        self.value=value
+        self.coords(self.fill,0,0,int(self.winfo_width()*value/100),7)
+
+
+class Dashboard:
+    def __init__(self,a):
+        self.a=a
+        root=a.root
+        root.title("Midnight")
+        root.resizable(False,False)
+        p=self.p=SimpleNamespace(**dict(zip(
+            "bg card edge ink dim input button hover action on accent".split(),PALETTES[a.library.theme])))
+        root.configure(bg=p.bg)
+        t=a.t
+        self.body=body=tk.Frame(root,bg=p.bg,width=688)
+        body.pack(padx=16,pady=(8,14),fill="x")
+        a.fields=[]
+        self.indicators=[]
+        self.header()
+        row=self.panel()
+        self.label(row,t("Профиль","Profile"),bold=True).pack(side="left",padx=(0,10))
+        style=ttk.Style(root)
+        style.theme_use("clam")
+        style.configure("Profile.TCombobox",foreground=p.ink,fieldbackground=p.input,background=p.button,
+                        arrowcolor=p.ink,bordercolor=p.edge,padding=5)
+        style.map("Profile.TCombobox",fieldbackground=[("disabled",p.card)],foreground=[("disabled",p.dim)])
+        root.option_add("*TCombobox*Listbox.background",p.input)
+        root.option_add("*TCombobox*Listbox.foreground",p.ink)
+        a.names=ttk.Combobox(row,textvariable=a.profile,values=sorted(a.library.names),width=21,
+                             style="Profile.TCombobox",font=("Segoe UI",10))
+        a.names.pack(side="left",expand=True,fill="x")
+        Tip(a.names,t("Выбери имя из списка или введи новое для сохранения.","Select a name or type a new one to save a copy."))
+        a.fields.append(a.names)
+        for text,fn,tip in [
+            (t("Сохранить","Save"),a.save_profile,t("Сохранить текущие правила под этим именем. Повторное сохранение заменит профиль.","Save the current rules. Reusing a name replaces that profile.")),
+            (t("Сохранить как…","Save as…"),a.save_as,t("Создать новый профиль из текущих настроек.","Copy current settings into a new profile.")),
+            (t("Загрузить","Load"),a.load_profile,t("Заменить текущие настройки выбранным профилем.","Replace the current settings with this profile."))]:
+            w=self.btn(row,text,fn,tip)
+            w.pack(side="left",padx=(8,0))
+            a.fields.append(w)
+        panel=self.panel()
+        row=self.line(panel)
+        self.label(row,t("ЗДОРОВЬЕ","HEALTH"),p.accent,9,True).pack(side="left")
+        self.label(row,a.health,p.ink,15,True).pack(side="right")
+        self.power=self.label(row,"",p.dim,9)
+        self.power.pack(side="left",padx=14)
+        Tip(self.power,t("Текущие ресурсы по данным аддона. Прочерк означает, что значение скрыто.","Live resources from the addon. A dash means unavailable."))
+        a.bar=Meter(panel,p)
+        a.bar.pack(fill="x",pady=(5,9))
+        Tip(a.bar,t("Текущее здоровье персонажа относительно максимума.","Current player health as a percentage of maximum HP."))
+        if a.last:
+            a.bar.paint(100*a.last[0]/a.last[1])
+        row=self.line(panel)
+        hp_label=self.label(row,t("Макс. HP","Max HP"),p.dim)
+        hp_label.pack(side="left")
+        hp_tip=t("Открой меню персонажа (C) и наведи курсор на «Выносливость» (Stamina). Введи точное максимальное HP, без округления.","Open Character Info (C) and hover over Stamina. Enter your exact maximum HP, without rounding.")
+        Tip(hp_label,hp_tip)
+        a.hp_input=self.entry(row,a.maximum,10,hp_tip)
+        a.hp_input.pack(side="left",ipady=3,padx=9)
+        a.search=self.btn(row,t("Подключить","Connect"),a.find,t("Подключиться к Firestorm при полном здоровье. End отменяет поиск.","Connect at full health. End cancels the search."))
+        a.search.pack(side="right")
+        self.label(row,a.signal,p.accent,9).pack(side="right",padx=9)
+        panel=self.panel()
+        row=self.line(panel)
+        self.label(row,t("ЗАЩИТА","DEFENSE"),p.accent,9,True).pack(side="left")
+        guide=t("Пример для паладина\nF · HP ≤ 80% · Подсветка способности. Достаточно одной строки.\n\nВсе условия в строке должны совпасть. Строки проверяются сверху вниз. Повтор клавиши в разных строках означает ИЛИ.\n\nЗелёная точка — клавиша готова. Причину пропуска смотри в журнале. Для копии выбери «Сохранить как».",
+                "Paladin example\nF · HP ≤ 80% · Spell activation. One row is enough.\n\nAll conditions in one row must match. Rows are checked from the top. Repeat a key only for alternative rules.\n\nA green dot means the key is ready. See Activity for skipped actions. Use Save as to keep your setup.")
+        from tkinter import messagebox
+        self.btn(row,t("?  Справка","?  Help"),lambda:messagebox.showinfo("Midnight",guide,parent=root),guide,small=True).pack(side="left",padx=10)
+        add=self.btn(row,t("+  Правило","+  Rule"),lambda:self.change("add"),t("Добавить защиту в конец списка. Сначала проверяются верхние правила.","Append a defensive ability. Rules at the top are checked first."))
+        add.pack(side="right")
+        a.fields.append(add)
+        self.rules_panel=panel
+        self.table=None
+        self.rules()
+
+        toggle=tk.Checkbutton(row,text="DPS",variable=a.dps,bg=p.card,fg=p.ink,
+                              activebackground=p.card,activeforeground=p.ink,selectcolor=p.input,disabledforeground=p.dim,
+                              font=("Segoe UI",10,"bold"),cursor="hand2",bd=0)
+        Tip(toggle,t("Использовать подсказку аддона в бою. При критическом HP защита важнее DPS.","Use the addon’s combat recommendation. Defenses take priority at critical HP."))
+        toggle.pack(side="right",padx=12)
+        a.fields.append(toggle)
+        control=self.panel()
+        row=self.line(control)
+        self.label(row,t("КОНТРОЛЬ ЦЕЛИ","TARGET CONTROL"),p.accent,9,True).pack(side="left")
+        self.label(row,a.cast_status,p.accent,9).pack(side="right")
+
+        groups=self.line(control)
+        self.lists={}
+        self.bars={}
+        self.control_height=max(1,max((len(group)+1)//2 for group in a.controls.values()))
+        for name,title,tip in (
+            ("kick",t("Прерывания","Interrupts"),t("Приоритет по номерам. Если каст продолжается, возможна одна запасная попытка.","In numerical order. If the cast continues, one backup attempt is allowed.")),
+            ("stun",t("Станы","Stuns"),t("Если прерывание невозможно или на КД. Иммунитет цели не проверяется.","Fallback when interrupts are unavailable. Target immunity is not checked."))):
+            self.control_list(groups,name,title,tip)
+        row=self.line(body)
+        a.button=self.btn(row,"",a.toggle,t("Insert запускает отправку в активное окно игры. End останавливает.","Insert starts input in the active game window. End stops it."),True)
+        a.button.pack(side="left",fill="x",expand=True)
+        a.test=self.btn(row,t("Тест без нажатий","Dry run"),lambda:a.toggle(True),t("Проверить выбор действий в журнале без отправки клавиш.","Log decisions without sending any keys."))
+        a.test.pack(side="left",fill="x",expand=True,padx=(8,0))
+        self.label(row,t("End  /  Стоп","End  /  Stop"),p.dim,10,True).pack(side="right",padx=(15,2))
+        self.label(body,a.info,p.ink,10).pack(anchor="w",pady=7)
+        panel=self.panel(0)
+        head=self.line(panel)
+        self.label(head,t("ЖУРНАЛ","ACTIVITY"),p.dim,9,True).pack(side="left")
+        def open_logs():
+            from main import HOME
+            try:
+                (HOME/"logs").mkdir(exist_ok=True)
+                os.startfile(HOME/"logs")
+            except OSError:
+                a.note("Не удалось открыть журнал")
+        self.btn(head,t("Папка журнала","Open logs"),open_logs,t("Журнал сохраняется в logs рядом с программой.","Logs are saved next to the app."),small=True).pack(side="right")
+        a.log=tk.Listbox(panel,height=5,width=72,font=("Consolas",10),bg=p.card,fg=p.ink,
+                         relief="flat",highlightthickness=0,selectbackground=p.action,selectforeground=p.on,bd=0)
+        a.log.pack(fill="x",pady=(4,0))
+        a.log.bind("<Double-Button-1>",lambda e:messagebox.showinfo("Midnight",a.log.get(a.log.nearest(e.y)),parent=root) if a.log.size() else None)
+        Tip(a.log,t("Двойной щелчок открывает событие целиком. В окне хранится 150 событий.","Double-click for the full message. The view holds 150 events."))
+        for msg in a.history:
+            a.log.insert("end",translate(msg,a.library.lang))
+        a.log.yview_moveto(1)
+        self.fit()
+        self.sync()
+
+    def indicator(self,canvas,x,y,key,defense=False):
+        dot=tk.Label(canvas,text="●",font=("Segoe UI",9),bg=self.p.card,fg=self.p.dim)
+        canvas.create_window(x,y,window=dot,width=14,height=18)
+        tip=Tip(dot,self.a.t("Ожидание аддона","Waiting for addon"))
+        self.indicators.append((dot,tip,key,defense))
+
+    def telemetry(self,signal):
+        t=self.a.t
+        data=signal.feedback if signal and isinstance(signal.feedback,dict) else None
+        title=""
+        if data is not None:
+            mana,holy,_=signal.resources
+            m=f"{mana}%" if mana>=0 else "—"
+            h=str(holy) if holy>=0 else "—"
+            title=t(f"Мана  {m}    Сила Света  {h}",f"Mana  {m}    Holy Power  {h}")
+            if type(signal.stagger) is int and self.a.last and signal.stagger:
+                title=t("Пошатывание","Stagger")+f" {signal.stagger:,} ({signal.stagger/self.a.last[1]:.1%})"
+        if self.power["text"]!=title:
+            self.power.configure(text=title)
+        for dot,tip,var,defense in self.indicators:
+            key=var.get().strip().upper().replace(" ","")
+            flags=(data or {}).get(key,(-1,0))[0]
+            if data is None or not key:
+                state=0
+            elif flags<0:
+                state=1
+            elif flags&4 and not defense:
+                state=2
+            else:
+                state=3+flags%4
+            if getattr(dot,"state",None)==state:
+                continue
+            dot.state=state
+            tip.text=(
+                t("Ожидание данных","Waiting for data"),
+                t("Нет привязки на видимых панелях","No binding on visible bars"),
+                t("Вне радиуса","Out of range"),
+                t("Недоступно или готовность скрыта","Unusable or readiness unknown"),
+                t("Готово. Условия правила проверяются отдельно.","Ready. Rule conditions are checked separately."),
+                t("Способность на КД","On cooldown"),
+                t("Общий КД","Global cooldown"))[state]
+            warning="#edaf4c" if self.a.library.theme=="dark" else "#995410"
+            ready="#44dca4" if self.a.library.theme=="dark" else "#087455"
+            dot.configure(fg=(self.p.dim,warning,warning,warning,ready,self.p.dim,self.p.dim)[state])
+
+    def fit(self):
+        root=self.a.root
+        root.update_idletasks()
+        limit=root.winfo_screenheight()-100
+        if root.winfo_reqheight()>limit:
+            self.a.log.configure(height=2)
+            root.update_idletasks()
+        while root.winfo_reqheight()>limit:
+            if self.visible>1 and self.visible>=self.control_height:
+                self.visible-=1
+                self.canvas.configure(height=35*self.visible)
+                self.scroll.pack(side="right",fill="y",pady=(22,0))
+            elif self.control_height>1:
+                self.control_height-=1
+                for name,canvas in self.lists.items():
+                    canvas.configure(height=32*self.control_height)
+                    if len(self.a.controls[name])>2*self.control_height:
+                        self.bars[name].pack(side="right",fill="y")
+            else:
+                break
+            root.update_idletasks()
+        if root.winfo_ismapped() and root.winfo_y()>=0 and root.winfo_y()+root.winfo_reqheight()>limit+40:
+            root.geometry(f"+{max(0,root.winfo_x())}+{max(0,limit-root.winfo_reqheight())}")
+
+    def label(self,w,text,color=None,size=10,bold=False):
+        args={"textvariable":text} if isinstance(text,tk.Variable) else {"text":text}
+        return tk.Label(w,**args,bg=w["bg"],fg=color or self.p.ink,anchor="w",bd=0,
+                        font=("Segoe UI",size,"bold" if bold else "normal"))
+
+    def line(self,parent):
+        row=tk.Frame(parent,bg=parent["bg"])
+        row.pack(fill="x")
+        return row
+
+    def panel(self,gap=9):
+        box=tk.Frame(self.body,bg=self.p.card,highlightbackground=self.p.edge,highlightthickness=1,padx=13,pady=9)
+        box.pack(fill="x",pady=(0,gap))
+        return box
+
+    def btn(self,parent,text,fn,tip,primary=False,small=False):
+        p=self.p
+        w=tk.Button(parent,text=text,command=fn,bg=p.action if primary else p.button,
+                    fg=p.on if primary else p.ink,activebackground=p.hover,activeforeground=p.ink,
+                    disabledforeground=p.dim,font=("Segoe UI",10,"bold"),relief="flat",bd=0,
+                    padx=5 if small else 12,pady=2 if small else 5,cursor="hand2",takefocus=True)
+        Tip(w,tip)
+        return w
+
+    def entry(self,parent,var,width,tip):
+        p=self.p
+        w=tk.Entry(parent,textvariable=var,width=width,justify="center",font=("Consolas",11),
+                   bg=p.input,fg=p.ink,disabledbackground=p.card,disabledforeground=p.dim,insertbackground=p.ink,
+                   highlightbackground=p.edge,highlightcolor=p.accent,highlightthickness=1,bd=0)
+        Tip(w,tip)
+        return w
+
+    def header(self):
+        a,p=self.a,self.p
+        t=a.t
+        row=self.line(self.body)
+        row.pack_configure(pady=(0,8))
+        self.swatches={}
+        for theme,ru in zip(SWATCHES,("Тёмная","Светлая","Розовая")):
+            c=tk.Canvas(row,width=30,height=30,highlightthickness=0,bg=p.bg,cursor="hand2",takefocus=True)
+            c.pack(side="left",padx=(0,3))
+            if theme==a.library.theme:
+                c.create_oval(2,2,28,28,outline=p.ink,width=2)
+            c.create_oval(6,6,24,24,fill=SWATCHES[theme],outline="#444455")
+            for event in ("<Button-1>","<Return>","<space>"):
+                c.bind(event,lambda _,name=theme:a.appearance(name))
+            Tip(c,t(ru+" тема",theme.capitalize()+" theme"))
+            self.swatches[theme]=c
+        self.language=self.btn(row,t("EN","RU"),lambda:a.appearance(None),t("Switch to English","Переключить на русский"),small=True)
+        self.language.pack(side="left",padx=8)
+        self.status=self.label(row,"",p.accent,10,True)
+        self.status.pack(side="right")
+        Tip(self.status,t("Текущий режим. Нажатия отправляются только в активном режиме.","Current mode. Keys are sent only in Live mode."))
+
+    def sync(self):
+        a,t=self.a,self.a.t
+        running=bool(a.rules)
+        busy=a.busy
+        for field in a.fields+[a.test]:
+            field.configure(state="disabled" if running or busy else "normal")
+        a.button.configure(text=t("Остановить   ·   End","Stop   ·   End") if running else t("Запуск   ·   Insert","Start   ·   Insert"),
+                           state="disabled" if busy else "normal")
+        a.search.configure(state="disabled" if busy or running else "normal",text=t("Поиск…","Searching…") if busy else t("Подключить","Connect"))
+        a.hp_input.configure(state="disabled" if busy or running else "normal")
+        status=t("Ожидание","Idle")
+        if busy:
+            status=t("Подключение","Connecting")
+        elif running:
+            status=t("Тест","Dry run") if a.dry else t("Активно","Live")
+        elif a.source:
+            status=t("Наблюдение","Monitoring")
+        self.status.configure(text="●   "+status)
+
+    def edit_control(self,name,index=None):
+        a=self.a
+        if a.rules or a.busy:
+            return
+        if index is None:
+            a.controls[name].append(a.make_row([""]))
+        else:
+            del a.controls[name][index]
+        offsets={key:canvas.yview()[0] for key,canvas in self.lists.items()}
+        a.redraw()
+        for key,offset in offsets.items():
+            a.view.lists[key].yview_moveto(1 if key==name and index is None else offset)
+
+    def control_list(self,parent,name,title,tip):
+        a,t,p=self.a,self.a.t,self.p
+        group=a.controls[name]
+        frame=tk.Frame(parent,bg=p.card)
+        frame.pack(side="left",expand=True,fill="both",padx=(0,10) if name=="kick" else (10,0))
+        top=self.line(frame)
+        title_widget=self.label(top,title,p.ink,10,True)
+        title_widget.pack(side="left")
+        Tip(title_widget,tip)
+        add=self.btn(top,"+",lambda:self.edit_control(name),t("Добавить в конец очереди","Add to the end of the priority list"),small=True)
+        add.pack(side="right")
+        a.fields.append(add)
+        height=32*self.control_height
+        canvas=tk.Canvas(frame,width=278,height=height,bg=p.card,bd=0,highlightthickness=0,
+                         scrollregion=(0,0,278,max(1,(len(group)+1)//2)*32),yscrollincrement=32)
+        canvas.pack(side="left",fill="x",expand=True)
+        self.lists[name]=canvas
+        scroll=self.bars[name]=ttk.Scrollbar(frame,orient="vertical",command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        if not group:
+            canvas.create_text(10,16,anchor="w",text=t("Выключено","Disabled"),fill=p.dim)
+        choices=[""]+list("1234567890-=")+list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")+[f"F{i}" for i in range(1,13)]
+        def wheel(event):
+            canvas.yview_scroll(-1 if event.delta>0 else 1,"units")
+            return "break"
+        canvas.bind("<MouseWheel>",wheel)
+        def reveal(index):
+            count=(len(group)+1)//2
+            index=index//2
+            first=round(canvas.yview()[0]*count)
+            if not first<=index<first+self.control_height:
+                canvas.yview_moveto(index/count)
+        for idx,(key,) in enumerate(group):
+            x0=139*(idx%2)
+            y=(idx//2)*32+16
+            canvas.create_text(x0+7,y,text=str(idx+1),fill=p.accent)
+            self.indicator(canvas,x0+20,y,key)
+            combo=ttk.Combobox(canvas,textvariable=key,values=choices,width=9,style="Profile.TCombobox",height=9)
+            Tip(combo,tip)
+            remove=self.btn(canvas,"−",lambda n=idx:self.edit_control(name,n),t("Удалить эту способность","Remove this ability"),small=True)
+            for x,width,widget in ((67,78,combo),(121,26,remove)):
+                widget.bind("<MouseWheel>",wheel)
+                widget.bind("<FocusIn>",lambda e,n=idx:reveal(n))
+                canvas.create_window(x0+x,y,window=widget,width=width,height=26)
+                a.fields.append(widget)
+
+    def change(self,op,i=0):
+        a=self.a
+        if a.rules or a.busy:
+            return
+        if op=="add":
+            a.rows.append(a.make_row(["",70,"","",""]))
+            i=len(a.rows)-1
+        elif op=="remove":
+            del a.rows[i]
+            i=max(0,i-1)
+        elif 0<=i+op<len(a.rows):
+            a.rows.insert(i+op,a.rows.pop(i))
+            i+=op
+        else:
+            return
+        a.redraw()
+        if a.rows:
+            a.view.reveal(i)
+        if op=="add":
+            a.view.cells[i][0].focus_set()
+
+    def modes(self):
+        t=self.a.t
+        return [
+            ("",t("Только HP","HP only"),t("Без дополнительных требований. Ману и силу Света можно указать ниже.","No extra requirement. You can still set resources below.")),
+            ("PROC",t("Подсветка способности","Spell activation"),t("Игра выделила способность. Для бесплатного Word of Glory начни с этой настройки. Подсветка не гарантирует нулевую стоимость.","The spell is highlighted. Start here for Word of Glory. A highlight does not guarantee a free cast.")),
+            ("id",t("Баф активен","Buff active"),t("Нужен баф на себе. Укажи ID эффекта из /thp. Скрытый баф не подходит.","Requires a player buff. Enter its effect ID from /thp. Hidden buffs cannot match.")),
+            ("!",t("Баф отсутствует","Buff absent"),t("Например, для блока. При неполном списке бафов правило пропускается.","For example, Shield Block. Incomplete aura data blocks this rule.")),
+            ("S",t("Пошатывание","Stagger"),t("Минимум отложенного урона в процентах от максимального HP.","Minimum stagger damage as a percentage of maximum HP.")),
+            ("S+",t("Пошатывание и подсветка","Stagger and activation"),t("Нужны и порог отложенного урона, и подсветка отвара.","Requires both the damage threshold and brew activation."))]
+
+    def mode(self,value):
+        if not value or value=="PROC":
+            return value,""
+        if value.startswith("S"):
+            return ("S+" if "+" in value else "S"),value[1:].split("+")[0]
+        return ("!",value[1:]) if value.startswith("!") else ("id",value)
+
+    def summary(self,row):
+        t=self.a.t
+        _,_,m,h,b=[v.get() for v in row]
+        mode,value=self.mode(b)
+        title=next(text for code,text,_ in self.modes() if code==mode)
+        parts=[title+(" ≥ "+value+"%" if mode.startswith("S") else " "+value)] if mode else []
+        if m:
+            parts.append(t("Мана","Mana")+" ≥ "+m+"%")
+        if h:
+            parts.append(t("Свет","Holy")+(" " if h.startswith("<") else " ≥ ")+h)
+        return "  ·  ".join(parts) or title
+
+    def editor(self,row):
+        a,p,t=self.a,self.p,self.a.t
+        if a.rules or a.busy:
+            return
+        top=tk.Toplevel(a.root,bg=p.card,padx=18,pady=14)
+        top.title(t("Условия защиты","Defensive conditions"))
+        top.transient(a.root)
+        top.resizable(False,False)
+        mode,value=self.mode(row[4].get())
+        modes=self.modes()
+        select=ttk.Combobox(top,values=[v[1] for v in modes],state="readonly",width=34,font=("Segoe UI",11))
+        select.current(next(i for i,v in enumerate(modes) if v[0]==mode))
+        select.pack(fill="x")
+        helptext=self.label(top,"",p.dim)
+        helptext.configure(wraplength=350,justify="left",height=4)
+        helptext.pack(fill="x")
+        arg,mana,holy=a.make_row([value,row[2].get(),row[3].get()])
+        def field(name,var,tip):
+            line=self.line(top)
+            line.pack_configure(pady=4)
+            label=self.label(line,name)
+            label.pack(side="left")
+            Tip(label,tip)
+            self.entry(line,var,12,tip).pack(side="right",ipady=4)
+            return line,label
+        extra,label=field("",arg,t("ID бафа или порог пошатывания.","Buff ID or stagger threshold."))
+        mline,_=field(t("Мана ≥ %","Mana ≥ %"),mana,t("0–100. Пусто — любое значение.","0–100. Blank ignores mana."))
+        field(t("Сила Света","Holy Power"),holy,t("3 — минимум три. <3 — меньше трёх при подтверждённой доступности. Пусто — без проверки.","3 means at least three. <3 requires fewer than three and confirmed usability. Blank ignores this."))
+        error=self.label(top,t("Пустые поля игнорируются","Blank fields are ignored"),p.dim,9)
+        error.pack(anchor="w",pady=8)
+        def refresh(event=None):
+            code,_,tip=modes[select.current()]
+            helptext.configure(text=tip)
+            if code in ("","PROC"):
+                extra.pack_forget()
+            else:
+                label.configure(text=t("Порог, % HP","Threshold, % HP") if code.startswith("S") else t("ID бафа","Buff ID"))
+                extra.pack(before=mline,fill="x",pady=4)
+            if event:
+                arg.set("")
+        select.bind("<<ComboboxSelected>>",refresh)
+        refresh()
+        def accept(event=None):
+            from main import Rules
+            code=modes[select.current()][0]
+            v=arg.get().strip()
+            b=code if code in ("","PROC") else ("S"+v+"+PROC" if code=="S+" else ("" if code=="id" else code)+v)
+            vals=[mana.get().strip(),holy.get().strip(),b]
+            try:
+                if code not in ("","PROC") and not v.isdecimal():
+                    raise ValueError
+                Rules([["F",80,*vals]])
+            except ValueError:
+                error.configure(text=t("Проверь ID, порог и ресурсы","Check ID, threshold and resources"))
+                return
+            for var,val in zip(row[2:],vals):
+                var.set(val)
+            top.destroy()
+            a.redraw()
+        buttons=self.line(top)
+        self.btn(buttons,t("Применить","Apply"),accept,t("Обновить правило","Update rule"),True).pack(side="right")
+        self.btn(buttons,t("Отмена","Cancel"),top.destroy,t("Закрыть без изменений","Discard changes")).pack(side="left")
+        top.bind("<Escape>",lambda _:top.destroy())
+        top.bind("<Return>",accept)
+        top.grab_set()
+
+    def rules(self):
+        a,p=self.a,self.p
+        t=a.t
+        if self.table:
+            a.fields=[w for w in a.fields if w not in self.controls]
+            self.table.destroy()
+        self.controls=[]
+        self.cells=[]
+        self.table=tk.Frame(self.rules_panel,bg=p.card)
+        opts=dict(fill="x",pady=(4,7))
+        children=self.rules_panel.winfo_children()
+        if len(children)>2:
+            opts["before"]=children[1]
+        self.table.pack(**opts)
+        columns=[34,102,82,300,130]
+        for col,(text,x) in enumerate(zip(("#",t("Клавиша","Binding"),"HP ≤ %",t("Когда применять","When to use"),t("Порядок","Order")),columns)):
+            if not a.rows: break
+            w=self.label(self.table,text,p.dim,9)
+            w.place(x=sum(columns[:col])+x//2,y=10,anchor="center")
+        self.visible=max(1,len(a.rows))
+        h=35*self.visible
+        self.canvas=c=tk.Canvas(self.table,bg=p.card,width=sum(columns),height=h,bd=0,highlightthickness=0)
+        c.pack(side="left",fill="x",expand=True,pady=(22 if a.rows else 0,0))
+        self.scroll=scroll=ttk.Scrollbar(self.table,orient="vertical",command=c.yview)
+        c.configure(yscrollcommand=scroll.set,scrollregion=(0,0,sum(columns),35*max(1,len(a.rows))),yscrollincrement=35)
+        def wheel(e):
+            c.yview_scroll(-1 if e.delta>0 else 1,"units")
+            return "break"
+        c.bind("<MouseWheel>",wheel)
+        if not a.rows:
+            c.create_text(324,16,fill=p.dim,text=t("Добавь защитную способность","Add a defensive ability"))
+        tips=(t("Клавиша защиты, например 0, F6 или CTRL+G. Пустая строка отключена.","Defensive binding, e.g. 0, F6 or CTRL+G. Blank bindings are skipped."),
+              t("Использовать при HP не выше этого процента, от 1 до 100.","Use at or below this health percentage, 1 to 100."),
+              t("Минимум маны в процентах (0–100). Пусто — игнорировать.","Minimum mana percentage (0–100). Leave blank to ignore."),
+              t("Число задаёт минимум. <3 означает 0–2 силы Света, только если игра подтверждает доступность способности.","Number = minimum. <3 requires 0–2 Holy Power and explicit spell usability."),
+              t("ID бафа на себе или PROC для игровой подсветки срабатывания способности. Зелёная рамка — активен, оранжевая — отсутствует или скрыт. Сохрани профиль. При обновлении списка введи /reload и подключись снова.","Player buff ID or PROC for a spell activation overlay. Green border means active, orange means missing or hidden. Save the profile. After a list update, /reload and reconnect."))
+        for i,row in enumerate(a.rows):
+            y=i*35+17
+            self.indicator(c,31,y,row[0],True)
+            c.create_text(13,y,text=f"{i+1:02}",fill=p.accent,font=("Segoe UI",10,"bold"))
+            cells=[]
+            for j,var in enumerate(row[:2],1):
+                w=self.entry(c,var,12,tips[j-1])
+                w.bind("<MouseWheel>",wheel)
+                w.bind("<FocusIn>",lambda e,k=i:self.reveal(k))
+                c.create_window(sum(columns[:j])+columns[j]//2,y,window=w,width=columns[j]-18,height=27)
+                cells.append(w)
+            summary=self.summary(row)
+            edit=self.btn(c,(summary if len(summary)<31 else summary[:28]+"…")+"   ▾",lambda r=row:self.editor(r),summary+"\n"+t("Нажми для изменения условий","Click to edit conditions"),small=True)
+            c.create_window(sum(columns[:3])+columns[3]//2,y,window=edit,width=columns[3]-12,height=27)
+            cells.append(edit)
+            self.cells.append(cells)
+            self.controls.extend(cells)
+            for k,(text,op,tip) in enumerate((("↑",-1,t("Повысить приоритет","Move up")),("↓",1,t("Понизить приоритет","Move down")),("×","remove",t("Удалить правило","Delete rule")))):
+                w=self.btn(c,text,lambda op=op,i=i:self.change(op,i),tip,small=True)
+                w.bind("<MouseWheel>",wheel)
+                w.bind("<FocusIn>",lambda e,k=i:self.reveal(k))
+                c.create_window(sum(columns[:-1])+24+40*k,y,window=w,width=34,height=27)
+                self.controls.append(w)
+        a.fields.extend(self.controls)
+
+    def reveal(self,index):
+        top=round(self.canvas.yview()[0]*len(self.a.rows))
+        if index<top or index>=top+self.visible:
+            self.canvas.yview_moveto(index/len(self.a.rows))

@@ -1,0 +1,691 @@
+from pathlib import Path
+import queue
+import threading
+import time
+import tkinter as tk
+from tkinter import simpledialog
+import dashboard
+import conditions
+from profiles import Library, DEFAULT, export_buffs
+from messages import translate
+import sys
+import logging
+from logging.handlers import RotatingFileHandler
+
+import firestorm
+import keys
+from highlight import KEY_NAMES
+
+
+HOME = Path(sys.executable if getattr(sys, "frozen", False) else __file__).parent
+
+
+def control_key(text):
+    parts=[part.strip().upper() for part in text.split("+")]
+    keys.parse_binding(text)
+    if parts[-1] not in KEY_NAMES.values():
+        raise ValueError("Unsupported key")
+    return "+".join([m for m in ("SHIFT","CTRL","ALT") if m in parts]+[parts[-1]])
+
+
+class Rules:
+    def __init__(self, rows, controls=None):
+        self.rows=[]
+        self.row_numbers=[]
+        for number,(key,hp,mana,holy,buff) in enumerate(rows,1):
+            if not key.strip():
+                continue
+            below=str(holy).strip().startswith("<")
+            condition=conditions.parse(buff)
+            values=[int(v) if str(v).strip() else None for v in
+                    (hp,mana,str(holy).strip()[1:] if below else holy,"")]
+            if values[0] is None or any(v is not None and not lo<=v<=hi
+                for v,(lo,hi) in zip(values,((1,100),(0,100),(0,5),(1,2**31-1)))):
+                raise ValueError("Invalid condition")
+            if below:
+                if not values[2]:
+                    raise ValueError("Invalid Holy Power limit")
+                values[2]=-values[2]
+            values[3]=condition
+            self.rows.append((control_key(key),*values))
+            self.row_numbers.append(number)
+        self.reserved={row[0] for row in self.rows}
+        self.controls={}
+        for name,group in (controls or {}).items():
+            for (key,) in group:
+                if not key.strip():
+                    continue
+                key=control_key(key)
+                if key in self.reserved:
+                    raise ValueError("Control keys must be unique")
+                self.reserved.add(key)
+                self.controls.setdefault(name,[]).append(key)
+        self.complete,self.stagger=False,None
+        self.match=""
+        self.observed={}
+        self.resources=(-1,-1,frozenset())
+        self.pending={}
+        self.failures={}
+        self.until={}
+        self.next=0
+        self.blocked_until=0
+        self.last_heal=False
+        self.serial=0
+        self.handled=None
+        self.tried=set()
+        self.reason=""
+        self.skips={}
+
+    def observe(self,now,feedback,cast,note):
+        self.observed=feedback
+        for key,(start,prior,serial) in list(self.pending.items()):
+            flags,event=feedback.get(key,(0,prior))
+            changed=event and event!=prior
+            if (changed and event%2) or (not changed and flags%4==2):
+                self.failures.pop(key,None)
+                self.until[key]=start+.45
+                note(("Применение подтверждено · " if changed else "Начался КД · ")+key)
+            elif changed or now-start>=.7:
+                count=min(4,self.failures.get(key,0)+1)
+                self.failures[key]=count
+                self.until[key]=start+2**count
+                note(("Клиент отклонил · " if changed else "Нет подтверждения · ")+key)
+                if serial and serial==cast[0]:
+                    self.blocked_until=min(self.blocked_until,start+.28)
+            else:
+                continue
+            del self.pending[key]
+        for key in list(self.failures):
+            if self.observed.get(key,(0,0))[0]%4==2:
+                self.failures.pop(key)
+                self.until.pop(key,None)
+
+    def blocked(self,key,now,defense=False):
+        if key not in self.observed:
+            return "нет привязки"
+        flags=self.observed[key][0]
+        if flags%4!=1:
+            return ("недоступно или скрыто","","КД","общий КД")[flags%4]
+        if not defense and flags&4:
+            return "вне радиуса"
+        if key in self.pending:
+            return "жду подтверждения"
+        if now<self.until.get(key,0):
+            return "защита от повтора"
+        return ""
+
+    def ready(self,key,now,defense=False):
+        return not self.blocked(key,now,defense)
+
+    def control(self,now,cast):
+        serial,kind=cast
+        if serial!=self.serial:
+            self.serial=serial
+            self.tried.clear()
+        if not serial or self.handled==serial or kind not in (1,2,3):
+            return
+        if len(self.tried)>=2 or now<self.blocked_until:
+            return
+        for name in (("kick","stun") if kind!=2 else ("stun",)):
+            for key in self.controls.get(name,()):
+                if key in self.tried:
+                    continue
+                blocked=self.blocked(key,now)
+                if not blocked:
+                    return name,key
+                self.skips["control "+key]=key+" · "+blocked
+
+    def choose(self,hp,maximum,now):
+        if not 0<hp<=maximum:
+            return
+        mana,holy,buffs=self.resources
+        for index,(key,threshold,m,h,b) in zip(self.row_numbers,self.rows):
+            flags=self.observed.get(key,(0,0))[0]
+            label=f"!{-b}" if isinstance(b,int) and b<0 else str(b or "")
+            reason=""
+            if hp*100>maximum*threshold:
+                reason=f"HP > {threshold}%"
+            elif m is not None and mana<m:
+                reason="мана скрыта" if mana<0 else f"Mana < {m}%"
+            elif h is not None and holy<0:
+                reason="сила Света скрыта"
+            elif h is not None and h<0 and not (holy<-h and flags&8):
+                reason=f"Holy ≥ {-h}" if holy>=-h else "доступность не подтверждена"
+            elif h is not None and h>=0 and holy<h:
+                reason=f"Holy < {h}"
+            elif not conditions.matches(b,flags,buffs,self.complete,self.stagger,maximum):
+                if b=="PROC":
+                    reason="PROC OFF"
+                elif isinstance(b,str):
+                    reason="пошатывание скрыто" if self.stagger is None else f"{label} · {100*self.stagger/maximum:.0f}% · PROC "+("ON" if flags&16 else "OFF")
+                elif b<0:
+                    reason=f"{-b} · "+("Баф активен" if -b in buffs else "неполные данные")
+                else:
+                    reason=f"{b} · Баф не виден аддону"
+            else:
+                reason=self.blocked(key,now,True)
+            if reason:
+                self.skips[index]=f"#{index} {key} · {reason}"
+                continue
+            power=f" Holy={holy}" if h is not None or b=="PROC" else ""
+            self.match=f"#{index} HP≤{threshold}% {label}{power}"+(f" Mana≥{m}%" if m is not None else "")
+            return key
+
+    def decide(self,hp,maximum,now,suggestion,cast):
+        self.reason=""
+        self.skips={}
+        if not 0<hp<=maximum:
+            return
+        defense=self.choose(hp,maximum,now) if now>=self.next else None
+        if defense and hp*100<=maximum*35:
+            self.match+=" · HP≤35%"
+            return "heal",defense
+        control=self.control(now,cast)
+        if control:
+            if defense:
+                self.skips["priority"]=defense+" · приоритет контроля"
+            return control
+        if now<max(self.next,self.blocked_until):
+            return
+        attack=suggestion and suggestion not in self.reserved and self.ready(suggestion,now)
+        if suggestion and not attack:
+            self.skips["dps"]="DPS "+suggestion+" · "+("занятая клавиша" if suggestion in self.reserved else self.blocked(suggestion,now))
+        if defense and attack and self.last_heal:
+            self.skips["alternate"]=defense+" · очередь DPS"
+        if defense and not (attack and self.last_heal):
+            return "heal",defense
+        if attack:
+            return "dps",suggestion
+        if suggestion or cast[0] or any(100*hp<=maximum*r[1] for r in self.rows):
+            self.reason="Ожидание готовности или условий"
+
+    def sent(self,kind,key,cast,now,*,simulate=False):
+        control=kind in ("kick","stun")
+        if control:
+            self.tried.add(key)
+            self.blocked_until=now+.55
+            if simulate:
+                self.handled=cast[0]
+        else:
+            self.last_heal=kind=="heal"
+        self.next=now+(.15 if control else .45)
+        if simulate:
+            self.until[key]=now+1
+        else:
+            self.pending[key]=(now,self.observed[key][1],cast[0] if control else 0)
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.game = self.source = self.rules = self.worker = None
+        self.cancel = threading.Event()
+        self.results = queue.Queue()
+        self.prev = False
+        self.last = self.previous_hint = None
+        self.dry = True
+        self.last_block = 0
+        self.offline_since=None
+        self.busy=False
+        self.history=[]
+        self.journal=None
+        self.reasons={}
+        self.log_error=False
+        self.library=Library(HOME)
+        self.profile=tk.StringVar(root,value=self.library.current)
+        self.maximum=tk.StringVar(root)
+        self.dps=tk.BooleanVar(root)
+        self.health=tk.StringVar(root,value="—  /  —")
+        self.signal=dashboard.Line(self,"Ожидание аддона")
+        self.info=dashboard.Line(self,"Восстанови полное здоровье и нажми «Подключить».")
+        self.controls={}
+        self.previous_cast=(0,0)
+        self.cast_status=dashboard.Line(self,"")
+        warning=None
+        try:
+            initial=self.checked(self.library.names[self.library.current])
+        except (ValueError,TypeError,AttributeError,KeyError):
+            initial=self.checked(DEFAULT)
+            warning="Профиль повреждён"
+        self.apply(initial)
+        self.view=dashboard.Dashboard(self)
+        if warning or self.library.error:
+            self.note(warning or "Проверь папку profiles")
+        root.protocol("WM_DELETE_WINDOW",self.close)
+        self.tick()
+
+    def t(self,ru,en):
+        return en if self.library.lang=="en" else ru
+
+    def make_row(self,values):
+        return [tk.StringVar(self.root,value=x) for x in values]
+
+    def checked(self,cfg):
+        try:
+            maximum=int(str(cfg["maximum"]).replace(" ","").replace(",","")) if str(cfg["maximum"]).strip() else ""
+        except ValueError:
+            raise ValueError("Проверь максимальное HP") from None
+        if maximum!="" and not 1000<=maximum<=100_000_000:
+            raise ValueError("Проверь максимальное HP")
+        try:
+            rows=[[str(x).strip().upper() for x in row] for row in cfg["rows"]]
+            Rules(rows)
+        except (ValueError,TypeError,AttributeError):
+            raise ValueError("Проверь клавишу, HP, ману, силу Света и ID бафа") from None
+        try:
+            controls={name:[[key.strip().upper()] for key, in cfg.get("controls",{}).get(name,[[""]])]
+                      for name in ("kick","stun")}
+            Rules(rows,controls)
+        except (ValueError,TypeError,AttributeError):
+            raise ValueError("Проверь клавиши контроля") from None
+        return dict(version=25,maximum=maximum,rows=rows,dps=bool(cfg.get("dps",True)),controls=controls)
+
+    def snapshot(self):
+        return self.checked(dict(maximum=self.maximum.get(),dps=self.dps.get(),
+                                 controls={k:[[v.get() for v in row] for row in group] for k,group in self.controls.items()},
+                                 rows=[[v.get() for v in row] for row in self.rows]))
+
+    def apply(self,cfg):
+        self.config=cfg.copy()
+        self.controls={name:[self.make_row(row) for row in group]
+                       for name,group in cfg["controls"].items()}
+        self.maximum.set(cfg["maximum"])
+        self.dps.set(cfg["dps"])
+        self.rows=[self.make_row(row) for row in cfg["rows"]]
+
+    def redraw(self):
+        pos=self.view.canvas.yview()[0]
+        self.view.body.destroy()
+        self.cast_status.set(self.cast_status.raw)
+        self.info.set(self.info.raw)
+        self.signal.set(self.signal.raw)
+        self.view=dashboard.Dashboard(self)
+        self.view.canvas.yview_moveto(pos)
+
+    def appearance(self,theme):
+        if theme:
+            self.library.theme=theme
+        else:
+            self.library.lang=self.t("en","ru")
+        self.redraw()
+        try:
+            self.library.write()
+        except (OSError,ValueError):
+            self.note("Настройки не сохранены. Проверь права на папку.")
+
+    def sync_buffs(self):
+        folder=getattr(self.game,"folder",None)
+        if not folder:
+            return
+        try:
+            addon=Path(folder)/"Interface"/"AddOns"/"TestoHighlight"
+            if export_buffs(addon,self.library.names.values()):
+                self.note("Список бафов обновлён · /reload и подключись заново")
+        except (OSError,UnicodeError):
+            self.note("Не удалось обновить Buffs.lua · проверь папку аддона")
+
+    def save_as(self):
+        if self.rules or self.busy:
+            return
+        name=simpledialog.askstring(self.t("Сохранить как","Save as"),
+                                    self.t("Имя нового профиля","New profile name"),parent=self.root)
+        if name is not None:
+            self.save_profile(name.strip())
+
+    def save_profile(self,new_name=None):
+        if self.rules or self.busy:
+            return
+        try:
+            cfg=self.snapshot()
+            if new_name is None and self.profile.get().strip().casefold()=="default":
+                return self.save_as()
+            if new_name is None:
+                self.library.save(self.profile.get(),cfg)
+            else:
+                self.library.save_copy(new_name,cfg)
+            self.profile.set(self.library.current)
+            self.names.configure(values=sorted(self.library.names))
+            self.config=cfg
+            self.note("Профиль сохранён · "+self.profile.get())
+            self.sync_buffs()
+        except ValueError as exc:
+            self.note(str(exc))
+        except OSError:
+            self.note("Настройки не сохранены. Проверь права на папку.")
+
+    def load_profile(self):
+        if self.rules or self.busy:
+            return
+        name=self.profile.get().strip()
+        if name not in self.library.names:
+            self.note("Профиль не найден")
+            return
+        try:
+            cfg=self.checked(self.library.names[name])
+        except (ValueError,KeyError,TypeError,AttributeError):
+            self.note("Профиль повреждён")
+            return
+        if self.source and cfg["maximum"] != self.source.maximum:
+            self.source=self.last=self.previous_hint=None
+            self.health.set("—  /  —")
+            self.signal.set("Ожидание аддона")
+            self.info.set("Восстанови полное здоровье и нажми «Подключить».")
+        self.apply(cfg)
+        self.library.current=name
+        self.profile.set(name)
+        self.redraw()
+        self.note("Профиль загружен · "+name)
+        self.sync_buffs()
+        try:
+            self.library.write()
+        except (OSError,ValueError):
+            self.note("Настройки не сохранены. Проверь права на папку.")
+
+    def explain(self,channel,reason):
+        now=time.monotonic()
+        previous,when=self.reasons.get(channel,(None,-100))
+        if not reason:
+            self.reasons.pop(channel,None)
+        elif previous!=reason and now-when>=1.5:
+            self.reasons[channel]=(reason,now)
+            self.note(reason)
+
+    def note(self,msg):
+        line=time.strftime("%H:%M:%S   ")+msg
+        if not self.log_error:
+            try:
+                if self.journal is None:
+                    path=HOME/"logs"
+                    path.mkdir(exist_ok=True)
+                    self.journal=RotatingFileHandler(path/"Midnight.log",maxBytes=1048576,backupCount=3,encoding="utf8")
+                    self.journal.setFormatter(logging.Formatter("%(asctime)s  %(message)s"))
+                self.journal.emit(logging.LogRecord("Midnight",20,"",0,translate(msg,self.library.lang),(),None))
+            except OSError:
+                self.log_error=True
+                self.note("Не удалось открыть журнал")
+        self.history.append(line)
+        self.log.insert("end",translate(line,self.library.lang))
+        if len(self.history)>150:
+            self.history.pop(0)
+            self.log.delete(0)
+        self.log.yview_moveto(1)
+
+    def stop(self):
+        self.rules=None
+        self.view.sync()
+
+    def toggle(self, dry=False):
+        if self.rules:
+            self.stop()
+            self.note("Остановлено")
+            return
+        if not self.source:
+            self.note("Сначала нажми «Подключить»")
+            return
+        if self.profile.get().strip()!=self.library.current:
+            self.note("Сначала загрузи или сохрани выбранный профиль")
+            return
+        if self.dps.get() and not self.source.highlight:
+            self.note("Нет аддона · проверь /thp и подключись заново")
+            return
+        try:
+            cfg=self.snapshot()
+            self.rules=Rules(cfg["rows"],cfg["controls"])
+            if not self.source.highlight or not isinstance(self.source.highlight.feedback,dict):
+                self.rules=None
+                self.note("Нужен Testo Highlight 2.8 · /reload и подключись заново")
+                return
+        except ValueError as exc:
+            self.note(str(exc))
+            return
+        self.offline_since=None
+        self.reasons.clear()
+        self.dry=dry
+        self.config=cfg
+        try:
+            self.config["maximum"]=self.source.maximum
+            if self.library.current!="Default":
+                self.library.save(self.profile.get(),self.config)
+            else:
+                self.note("Default · Сохранить как…")
+            self.sync_buffs()
+            self.profile.set(self.library.current)
+            self.names.configure(values=sorted(self.library.names))
+        except (OSError,ValueError) as exc:
+            self.rules=None
+            self.note(str(exc))
+            return
+        self.view.sync()
+        self.note(("Без отправки клавиш" if dry else "Ввод включён")+" · "+self.library.current)
+
+    def find(self):
+        if self.busy or self.rules:
+            return
+        self.source = self.last = self.previous_hint = None
+        self.cast_status.set("")
+        self.view.telemetry(None)
+        self.signal.set("DPS · ожидание подключения")
+        self.health.set("—  /  —")
+        self.bar.paint(0)
+        self.view.sync()
+        try:
+            raw=self.maximum.get().replace(" ","").replace(",","")
+            if len(raw)>9 or not raw.isdecimal() or not 1000<=int(raw)<=100_000_000:
+                raise ValueError("Проверь максимальное HP")
+            maximum=int(raw)
+            if self.game:
+                self.game.close()
+            self.game = firestorm.Firestorm()
+            self.sync_buffs()
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.info.set(str(exc))
+            return
+        self.busy=True
+        self.view.sync()
+        self.info.set("Поиск HP и аддона… Не меняй экипировку.")
+        self.cancel.clear()
+
+        def run():
+            try:
+                result = self.game.locate(maximum, self.cancel)
+            except Exception as exc:
+                result = str(exc)
+            self.results.put(result)
+
+        self.worker = threading.Thread(target=run,daemon=True)
+        self.worker.start()
+
+    def close(self):
+        self.cancel.set()
+        if self.worker:
+            self.worker.join()
+        if self.game:
+            self.game.close()
+        if self.journal:
+            self.journal.close()
+        self.root.destroy()
+
+    def tick(self):
+        try:
+            if not self.results.empty():
+                result = self.results.get_nowait()
+                self.busy=False
+                if isinstance(result, str):
+                    self.info.set(result)
+                else:
+                    self.source = result
+                    self.note("Testo Highlight подключён" if result.highlight else "Нет аддона · проверь /thp и подключись заново")
+                    self.note("HP найдено. Сверь с игрой")
+                self.view.sync()
+            down = keys.is_key_down(keys.TOGGLE_VK)
+            if keys.is_key_down(keys.STOP_VK):
+                if self.rules:
+                    self.stop()
+                    self.note("Стоп по End")
+                self.cancel.set()
+            elif down and not self.prev and self.source and self.game.focused():
+                self.toggle()
+            self.prev = down
+            if self.source:
+                self.update_hp()
+        except Exception as exc:
+            self.source = None
+            self.stop()
+            self.view.telemetry(None)
+            self.health.set("—  /  —")
+            self.bar.paint(0)
+            self.info.set(str(exc))
+            self.note(str(exc))
+        finally:
+            self.root.after(40, self.tick)
+
+    def update_hp(self):
+        hp = self.source.sample(self.game)
+        if hp is None:
+            if self.rules:
+                self.explain("pause","Пауза · проверяю показания HP")
+            self.info.set("Пауза · проверяю показания HP")
+            return
+        maximum = self.source.maximum
+        pct = 100*hp/maximum
+        if (hp,maximum) != self.last:
+            if self.last and maximum != self.last[1]:
+                self.maximum.set(maximum)
+                self.note(f"Обновлён максимум HP · {maximum}")
+                self.save_maximum(maximum)
+            self.health.set(f"{hp:,}  /  {maximum:,}     {pct:.1f}%")
+            self.bar.paint(pct)
+            self.last = hp,maximum
+        signal = self.source.highlight
+        suggested = signal.sample(self.game) if signal else None
+        self.view.telemetry(signal)
+        self.signal.set(("DPS · " if self.dps.get() else "DPS выключен · ") +
+                        (signal.status if signal else "нет связи, проверь /thp"))
+        if self.dps.get() and suggested != self.previous_hint:
+            self.previous_hint = suggested
+
+        cast=signal.cast if signal and isinstance(signal.cast,tuple) else (0,0)
+        description=("", "Можно прервать", "Только стан", "Тип каста скрыт")[cast[1]]
+        self.cast_status.set(description)
+        if cast!=self.previous_cast:
+            self.previous_cast=cast
+            if cast[0]:
+                self.note(description)
+        if not self.rules:
+            self.info.set("Наблюдение за HP. Нажатия выключены")
+            return
+        mode = "ТЕСТ без нажатий" if self.dry else "ВВОД включён"
+        now=time.monotonic()
+        # Never reuse stale state for input. Warn only on a sustained outage
+        # in the foreground, not when a read overlaps the addon's next frame.
+        connected=signal and isinstance(signal.feedback,dict)
+        if connected:
+            self.offline_since=None
+            self.rules.resources=signal.resources
+            self.rules.complete,self.rules.stagger=signal.complete,signal.stagger
+            self.rules.observe(now,signal.feedback,cast,self.note)
+        if not self.game.focused():
+            self.offline_since=None
+            self.explain("pause",mode+" · пауза до возврата в Firestorm")
+            self.info.set(mode+" · пауза до возврата в Firestorm")
+            return
+        if not connected:
+            if self.offline_since is None:
+                self.offline_since=now
+            if now-self.offline_since>=.75:
+                self.explain("pause","Нет данных контроля · проверь /thp")
+                self.info.set("Нет данных контроля · проверь /thp")
+            return
+        if signal and signal.status in ("Ввод заблокирован", "Нет связи с аддоном", "Идёт каст", "Вне боя"):
+            self.explain("pause",mode+" · пауза · "+signal.status)
+            self.info.set(mode+" · пауза · "+signal.status)
+            return
+        self.info.set(mode)
+        now = time.monotonic()
+        if not hp:
+            self.explain("pause",mode+" · нет здоровья")
+            self.info.set(mode+" · нет здоровья")
+            return
+        self.explain("pause",None)
+        if self.dps.get():
+            self.explain("hint",None if suggested else "DPS · "+signal.status)
+        decision=self.rules.decide(hp,maximum,now,suggested if self.dps.get() else None,cast)
+        for channel,reason in self.rules.skips.items():
+            self.explain(channel,"Пропуск · "+reason)
+        if not decision:
+            if self.rules.reason:
+                self.info.set(self.rules.reason)
+            elif now<self.rules.next:
+                self.info.set(mode)
+            elif suggested and self.dps.get():
+                self.info.set(mode+" · приоритет лечения или занятая клавиша")
+            return
+        kind,choice=decision
+        rejection="модификатор или клавиша уже нажаты"
+
+        def ready():
+            nonlocal rejection
+            rejection="фокус потерян или End"
+            if not self.game.focused() or keys.is_key_down(keys.STOP_VK):
+                return False
+            rejection="HP изменилось или недоступно"
+            latest=self.source.sample(self.game)
+            if not latest or self.source.maximum!=maximum:
+                return False
+            current=signal.sample(self.game) if signal else None
+            rejection=signal.status
+            if signal and signal.status in ("Ввод заблокирован","Нет связи с аддоном","Идёт каст","Вне боя"):
+                return False
+            updated=signal.cast if signal and isinstance(signal.cast,tuple) else (0,0)
+            if not isinstance(signal.feedback,dict):
+                return False
+            self.rules.observed=signal.feedback
+            self.rules.resources=signal.resources
+            self.rules.complete,self.rules.stagger=signal.complete,signal.stagger
+            if kind in ("kick","stun"):
+                rejection="каст изменился"
+                if updated!=cast or not isinstance(signal.feedback,dict):
+                    return False
+            fresh=self.rules.decide(latest,maximum,time.monotonic(),current if self.dps.get() else None,updated)
+            if fresh!=decision:
+                rejection=next((msg for msg in self.rules.skips.values() if choice in msg.split()),"приоритет изменился")
+                return False
+            rejection="фокус потерян или End"
+            return self.game.focused()
+
+        if self.dry or keys.send_binding(choice,ready):
+            self.rules.sent(kind,choice,cast,now,simulate=self.dry)
+            for index,row in zip(self.rules.row_numbers,self.rules.rows):
+                if row[0]==choice:
+                    self.explain(index,None)
+            if kind=="dps":
+                self.explain("dps",None)
+            action = "Тест" if self.dry else "Отправлено"
+            label = {"dps":"DPS","heal":"Защита","kick":"Прерывание","stun":"Стан"}[kind]
+            why=" · "+(self.rules.match if kind=="heal" else
+                f"Assisted · {signal.spell}" if kind=="dps" else f"{description} #{cast[0]}")
+            self.note(f"{action} · {label} {choice}{why} · {hp} HP ({pct:.1f}%)")
+        elif now-self.last_block > 1:
+            self.last_block = now
+            self.note(f"Пропуск · {choice} · {rejection}")
+
+    def save_maximum(self,maximum):
+        if self.library.current=="Default" or "rows" not in self.config:
+            return
+        self.config["maximum"]=maximum
+        try:
+            self.library.save(self.library.current,self.config)
+        except (OSError,ValueError):
+            self.note("Настройки не сохранены. Проверь права на папку.")
+
+
+if __name__ == "__main__":
+    root=tk.Tk()
+    app=App(root)
+    if "--smoke" in sys.argv:
+        root.withdraw()
+        root.update_idletasks()
+        assert app.view
+        app.close()
+    else:
+        root.mainloop()

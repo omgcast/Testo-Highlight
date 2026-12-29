@@ -1,0 +1,394 @@
+-- Testo Highlight 2.9. No casting or key rebinding in the addon.
+local packet = {72513941,62948173,35719247,0,0,0,0,0,0,91372651}
+TestoHighlightPacket = packet
+local bars = {"Action","MultiBarBottomLeft","MultiBarBottomRight","MultiBarRight",
+              "MultiBarLeft","MultiBar5","MultiBar6","MultiBar7"}
+local buttons = {}
+for bar,prefix in ipairs(bars) do
+    local command = bar == 1 and "ACTIONBUTTON" or ("MULTIACTIONBAR"..(bar-1).."BUTTON")
+    for i=1,12 do
+        buttons[#buttons+1] = {name=prefix.."Button"..i,command=command..i}
+    end
+end
+
+local function encode(s)
+    if type(s) ~= "string" then return end
+    s=s:upper()
+    if s:match("^[A-Z0-9%-=]$") then return s:byte() end
+    local f = s:match("^F(%d+)$")
+    if f and tonumber(f)>=1 and tonumber(f)<=12 then return 100+tonumber(f) end
+end
+
+local function binding(entry,button)
+    local a,b = GetBindingKey(entry.command)
+    local code = encode(a) or encode(b)
+    if code then return code end
+    local x,y = GetBindingKey("CLICK "..entry.name..":LeftButton")
+    return encode(x) or encode(y) or 0
+end
+
+local function actionOf(button)
+    return button.action or button:GetAttribute("action")
+end
+
+local function inspect(entry,spell,slots)
+    local b = _G[entry.name]
+    if not b or not b:IsVisible() then return end
+    local action = actionOf(b)
+    if not action then return end
+    local glow = b.AssistedCombatHighlightFrame
+    if glow and glow:IsShown() then return 3,binding(entry,b) end
+    if slots[action] then return 2,binding(entry,b) end
+    local kind,id = GetActionInfo(action)
+    if kind=="macro" and GetMacroSpell then id=GetMacroSpell(id)
+    elseif kind~="spell" then return end
+    if not id then return end
+    if id==spell or (C_Spell and C_Spell.GetOverrideSpell and
+            C_Spell.GetOverrideSpell(id)==spell) then
+        return 1,binding(entry,b)
+    end
+end
+
+local function recommend()
+    if not C_AssistedCombat or not C_AssistedCombat.GetNextCastSpell then return 7 end
+    local spell=C_AssistedCombat.GetNextCastSpell(true)
+    if issecretvalue and issecretvalue(spell) then return 9 end
+    if not spell or spell==0 then return 3 end
+    local slots={}
+    if C_ActionBar and C_ActionBar.FindSpellActionButtons then
+        local ok,ids=pcall(C_ActionBar.FindSpellActionButtons,spell)
+        if ok and type(ids)=="table" then
+            for _,id in ipairs(ids) do slots[id]=true end
+        end
+    end
+    local best,slot,key,unbound,failed=0
+    for index,entry in ipairs(buttons) do
+        local ok,priority,code=pcall(inspect,entry,spell,slots)
+        if not ok then failed=true
+        elseif priority then
+            if code==0 then unbound=index
+            elseif priority>best then
+                best,slot,key=priority,index,code
+                if best==3 then break end
+            end
+        end
+    end
+    if key then return 6,slot,key,spell end
+    if unbound then return 5,unbound,0,spell end
+    return failed and 9 or 4,0,0,spell
+end
+
+-- A target cast has its own lifecycle, independent of Assisted Combat.
+local serial, active, locked, started = 0, false, nil, nil
+local function resetCast()
+    active,locked,started=false,nil,nil
+end
+local function beginCast()
+    serial=serial%1000000+1
+    active,locked,started=true,nil,GetTime and GetTime() or 0
+end
+local function secret(v)
+    return issecretvalue and issecretvalue(v)
+end
+local function probe()
+    local name,_,_,_,_,_,_,flag=UnitCastingInfo("target")
+    if not secret(name) and not name then
+        local channel,_,_,_,_,_,channelFlag=UnitChannelInfo("target")
+        name,flag=channel,channelFlag
+    end
+    if not secret(name) and not name then return false end
+    if not active then beginCast() end
+    if locked==nil and not secret(flag) and type(flag)=="boolean" then locked=flag end
+    return true
+end
+if CreateFrame then
+    local listener=CreateFrame("Frame")
+    listener:RegisterEvent("PLAYER_TARGET_CHANGED")
+    listener:RegisterEvent("PLAYER_ENTERING_WORLD")
+    for _,suffix in ipairs({"START","CHANNEL_START","EMPOWER_START","STOP",
+        "CHANNEL_STOP","EMPOWER_STOP","FAILED","INTERRUPTED","INTERRUPTIBLE","NOT_INTERRUPTIBLE"}) do
+        listener:RegisterUnitEvent("UNIT_SPELLCAST_"..suffix,"target")
+    end
+    listener:SetScript("OnEvent",function(_,event)
+        if event=="UNIT_SPELLCAST_INTERRUPTIBLE" or event=="UNIT_SPELLCAST_NOT_INTERRUPTIBLE" then
+            if not active then beginCast() end
+            locked=event=="UNIT_SPELLCAST_NOT_INTERRUPTIBLE"
+        elseif event:match("_START$") then
+            beginCast()
+            pcall(probe)
+        else
+            resetCast()
+            if event=="PLAYER_TARGET_CHANGED" then pcall(probe) end
+        end
+    end)
+end
+local function targetCast()
+    local ok,seen=pcall(probe)
+    if not active then return 0 end
+    local age=(GetTime and GetTime() or 0)-started
+    if (ok and not seen and age>=0.12) or (not ok and age>8) or (not seen and not GetTime) then
+        resetCast()
+        return 0
+    end
+    return serial*4+(locked==nil and 3 or (locked and 2 or 1))
+end
+
+local function eligibility()
+    if GetCurrentKeyBoardFocus() or GameMenuFrame:IsShown() or UnitIsDeadOrGhost("player")
+       or IsMounted() or UnitOnTaxi("player") then return 8 end
+    if not UnitAffectingCombat("player") then return 1 end
+    if not UnitCanAttack("player","target") or UnitIsDeadOrGhost("target") then return 2 end
+    if UnitCastingInfo("player") or UnitChannelInfo("player") then return 10 end
+end
+
+-- Feedback for the visible action buttons. Publish only ordinary API values.
+-- Each entry stores a key, availability and a per-spell outcome counter.
+local recent,sequence={},0
+local function outcome(frame,event,unit,guid,spell)
+    if unit~="player" or secret(spell) or type(spell)~="number" then return end
+    sequence=sequence%1000000+1
+    local ok=event=="UNIT_SPELLCAST_SUCCEEDED"
+    recent[spell]=sequence*2+(ok and 1 or 0)
+
+end
+if CreateFrame then
+    local feedback=CreateFrame("Frame")
+    feedback:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED","player")
+    feedback:RegisterUnitEvent("UNIT_SPELLCAST_FAILED","player")
+
+    feedback:SetScript("OnEvent",outcome)
+end
+
+local function keyCode(binding)
+    if not binding then return 0 end
+    local mods=0
+    while true do
+        local prefix,rest=binding:match("^(%a+)%-(.+)$")
+        if not prefix then break end
+        if prefix=="SHIFT" then mods=mods+1
+        elseif prefix=="CTRL" then mods=mods+2
+        elseif prefix=="ALT" then mods=mods+4
+        else return 0 end
+        binding=rest
+    end
+    local code=encode(binding)
+    return code and code+mods*128 or 0
+end
+
+-- Read only public fields. Unknown is never a green light.
+local function public(v)
+    if not secret(v) then return v end
+end
+local function query(fn,...)
+    if not fn then return end
+    local ok,value=pcall(fn,...)
+    if ok then return public(value) end
+end
+local function cooldown(cd)
+    if not cd then return end
+    if public(cd.isEnabled)==false then return 2 end
+    if public(cd.isOnGCD)==true then return 3 end
+    local active=public(cd.isActive)
+    if active==true then return 2 end
+    if active==false then return 1 end
+    local d,start=public(cd.duration),public(cd.startTime)
+    if d==0 then return 1 end
+    if d and d>0 and start then
+        local rate=public(cd.modRate) or 1
+        if rate>0 and GetTime and start+d/rate<=GetTime() then return 1 end
+        return d<=1.6 and 3 or 2
+    end
+end
+local function available(action,id)
+    local spell,bar=C_Spell or {},C_ActionBar or {}
+    local inRange=query(IsActionInRange or bar.IsActionInRange,action,"target")
+    local range=(inRange==false or inRange==0) and 4 or 0
+    local usable=query(spell.IsSpellUsable,id)
+    local actionUsable=query(IsUsableAction or bar.IsUsableAction,action)
+    if usable==false or actionUsable==false then return range end
+    local ch=query(spell.GetSpellCharges,id)
+    if ch and public(ch.currentCharges)==0 then return range+2 end
+    local cd=query(spell.GetSpellCooldown,id)
+    local state=cooldown(cd)
+    if not state then state=cooldown(query(bar.GetActionCooldown,action)) end
+    if not state and GetActionCooldown then
+        local start,d,enabled,rate=GetActionCooldown(action)
+        state=cooldown({startTime=start,duration=d,isEnabled=public(enabled)~=0,modRate=rate})
+    end
+    return range+(state or 0),usable==true or actionUsable==true
+end
+
+local function feedbackRow(e)
+    local b=_G[e.name]
+    if not b or not b:IsVisible() then return 0 end
+    local action=actionOf(b)
+    if not action then return 0 end
+    local kind,id=GetActionInfo(action)
+    if kind=="macro" and GetMacroSpell then id=GetMacroSpell(id)
+    elseif kind~="spell" then return 0 end
+    if secret(id) or not id then return 0 end
+    local first,second=GetBindingKey(e.command)
+    if not first and not second then first,second=GetBindingKey("CLICK "..e.name..":LeftButton") end
+    local a,bkey=keyCode(first),keyCode(second)
+    if a+bkey==0 then return 0 end
+    local base=id
+    if C_Spell and C_Spell.GetOverrideSpell then
+        local ok,other=pcall(C_Spell.GetOverrideSpell,id)
+        if ok and not secret(other) and other and other>0 then id=other end
+    end
+    local event=math.max(recent[base] or 0,recent[id] or 0)
+    local ok,flags,usable=pcall(available,action,id)
+    -- Separate public usability and spell activation from cooldown and aura identity.
+    local extra=0
+    if ok and usable then
+        extra=1
+        local overlay=C_SpellActivationOverlay and C_SpellActivationOverlay.IsSpellOverlayed
+        if query(overlay,id)==true or (base~=id and query(overlay,base)==true) then
+            extra=3
+        end
+    end
+    return a+bkey*1024+((ok and flags or 0)+event*8)*1048576+extra*17592186044416
+end
+
+-- Preallocate once so the adapter can read one consistent snapshot.
+packet[11]=290031
+for i=1,#buttons do packet[11+i]=0 end
+-- 108 mana %, 109 Holy Power (both +1, zero means unavailable).
+-- 110..173 public helpful aura IDs, 174 closing tick.
+for i=108,174 do packet[i]=0 end
+local function resources()
+    local mana,max=query(UnitPower,"player",0),query(UnitPowerMax,"player",0)
+    local holy=query(UnitPower,"player",9)
+    if mana and max and max>0 then packet[108]=1+math.floor(100*mana/max) end
+    if holy then packet[109]=1+holy end
+end
+
+-- Exact lookups complement enumeration, which can omit individual aura IDs.
+local watched={}
+for _,id in ipairs(TestoHighlightBuffIDs or {}) do
+    if type(id)=="number" and id>0 and id<=2147483647 and id==math.floor(id) then
+        watched[id]=true
+    end
+end
+local function directAura(api,id)
+    local aura=query(api.GetPlayerAuraBySpellID,id) or query(api.GetUnitAuraBySpellID,"player",id)
+    if type(aura)~="table" then return end
+    local actual=public(aura.spellId)
+    if actual and actual~=id then return end
+    if public(aura.isHelpful)==false or public(aura.isHarmful)==true then return end
+    return id
+end
+
+local function packSlots(...)
+    return {count=select("#",...),...}
+end
+local function helpful()
+    local api=C_UnitAuras
+    if not api then return end
+    local seen,n={},109
+    local function add(id)
+        if type(id)=="number" and id>0 and id<=2147483647 and not seen[id] and n<173 then
+            seen[id]=true
+            n=n+1
+            packet[n]=id
+        end
+    end
+    for id in pairs(watched) do
+        local ok,value=pcall(directAura,api,id)
+        if ok then add(value) end
+    end
+    -- Enumerate current public effects immediately, even before a profile reload.
+    if api.GetAuraSlots and api.GetAuraDataBySlot then
+        local slots=packSlots(pcall(api.GetAuraSlots,"player","HELPFUL",128))
+        if slots[1] then
+            for i=3,slots.count do
+                local aura=query(api.GetAuraDataBySlot,"player",slots[i])
+                if aura then add(public(aura.spellId)) end
+            end
+        end
+    end
+    if not api.GetAuraDataByIndex then return end
+    local complete=true
+    for i=1,128 do
+        if n==173 then return false end
+        local ok,aura=pcall(api.GetAuraDataByIndex,"player",i,"HELPFUL")
+        if ok and not secret(aura) then
+            if not aura then return complete end
+            local id=public(aura.spellId)
+            if not id or id<=0 then complete=false else add(id) end
+        else
+            complete=false
+        end
+    end
+end
+local function publishFeedback(tick)
+    for i,entry in ipairs(buttons) do
+        local ok,value=pcall(feedbackRow,entry)
+        packet[11+i]=ok and value or 0
+    end
+    for i=108,173 do packet[i]=0 end
+    pcall(resources)
+    local ok,complete=pcall(helpful)
+    local stagger=query(UnitStagger,"player")
+    if type(stagger)~="number" or stagger<0 or stagger>1000000000 then stagger=-1 end
+    -- Upper digits carry public stagger damage + 1 and a complete-scan bit.
+    packet[11]=290031+1000000*(2*(math.floor(stagger)+1)+(ok and complete and 1 or 0))
+    packet[174]=tick
+end
+
+local function update()
+    local ok,state=pcall(eligibility)
+    local slot,key,spell
+    if not ok then state=8 end
+    if not state then
+        local cast=targetCast()
+        ok,state,slot,key,spell=pcall(recommend)
+        if not ok then state,slot,key,spell=9,0,0,0 end
+        state=state+16*cast
+    elseif state~=10 then
+        resetCast()
+    end
+    local n=packet[4]+1
+    packet[4]=n
+    publishFeedback(n)
+    packet[5],packet[6],packet[7],packet[8]=state,slot or 0,key or 0,spell or 0
+    packet[9]=n
+end
+C_Timer.NewTicker(0.05,update)
+SLASH_TESTOHIGHLIGHT1="/thp"
+SlashCmdList.TESTOHIGHLIGHT=function(msg)
+    local id=tonumber(msg or "")
+    if id and id>=1 and id<=2147483647 and id==math.floor(id) then
+        watched[id]=true
+        print("Watching buff",id,"until reload")
+    end
+    print("Testo Highlight 2.9 | tick",packet[4],"slot",packet[6],"spell",packet[8])
+    local buffs={}
+    for i=110,173 do
+        if packet[i]>0 then
+            local id=packet[i]
+            local name=query(C_Spell and C_Spell.GetSpellName,id)
+            buffs[#buffs+1]=(name or "?").." ("..id..")"
+        end
+    end
+    print("Mana %",packet[108]-1,"Holy Power",packet[109]-1,"(-1 = unknown)")
+    print("Buffs",table.concat(buffs,", "))
+    local ids={}
+    for id in pairs(watched) do ids[#ids+1]=id end
+    table.sort(ids)
+    print("Watching",table.concat(ids,", "))
+    print("Target cast",serial,"active",tostring(active),"locked",tostring(locked))
+    for i=1,#bars do
+        local line={}
+        for j=1,12 do
+            local e=buttons[(i-1)*12+j]
+            local b=_G[e.name]
+            if b and b:IsVisible() then
+                local code=binding(e,b)
+                local label=code==0 and "." or (code>100 and "F"..(code-100) or string.char(code))
+                line[#line+1]=label
+            end
+        end
+        if #line>0 then print("Bar "..i.."   "..table.concat(line,"  ")) end
+    end
+end

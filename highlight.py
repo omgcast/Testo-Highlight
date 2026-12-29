@@ -1,0 +1,133 @@
+"""Read the fixed packet published by our TestoHighlight addon."""
+import struct
+import time
+import ctypes as c
+
+START = (72513941, 62948173, 35719247)
+END = 91372651
+KEY_NAMES = {ord(k): k for k in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-="}
+KEY_NAMES.update({100+i: f"F{i}" for i in range(1,13)})
+STATES = ("Загрузка", "Вне боя", "Нет враждебной цели", "Нет подсказки",
+          "Нет способности на видимых панелях", "Привязка не поддерживается",
+          "Готово", "Нет API", "Ввод заблокирован", "Данные недоступны", "Идёт каст")
+LAYOUTS = [(fmt, stride) for fmt in ("<d","<q") for stride in (16, 8, 24, 32)]
+
+
+def decode(data, fmt, stride):
+    values = [struct.unpack_from(fmt, data, i*stride)[0] for i in range(10)]
+    if tuple(values[:3]) != START or values[-1] != END:
+        return None
+    if not all(0 <= x <= 2**40 and x == int(x) for x in values):
+        return None
+    tick, state, slot, key, spell, check = map(int,values[3:9])
+    cast,base = divmod(state,16)
+    if cast and (not cast%4 or not 1<=cast//4<=1000000):
+        return None
+    if tick != check or not tick or base >= len(STATES) or slot > 96:
+        return None
+    if base == 6 and (key not in KEY_NAMES or not slot or not spell):
+        return None
+    return tick, state, slot, key, spell
+
+
+def extra_state(data,fmt,stride):
+    value=struct.unpack_from(fmt,data,10*stride)[0]
+    if value==280031:
+        return False,None
+    if not 0<=value<2**52 or value!=int(value):
+        return None
+    meta,version=divmod(int(value),1000000)
+    if version!=290031:
+        return None
+    amount,complete=divmod(meta,2)
+    return bool(complete),amount-1 if amount else None
+
+
+def feedback_rows(data,fmt,stride,tick):
+    def field(index):
+        return struct.unpack_from(fmt,data,index*stride)[0]
+    if len(data)<173*stride+8 or extra_state(data,fmt,stride) is None or field(173)!=tick:
+        return None
+    result={}
+    for i in range(11,107):
+        v=field(i)
+        if not 0<v<2**46 or v!=int(v):
+            continue
+        extra,packed=divmod(int(v),2**44)
+        outcome,low=divmod(packed,2**23)
+        flags,bindings=divmod(low,2**20)
+        for code in divmod(bindings,1024):
+            mods,key=divmod(code,128)
+            if key not in KEY_NAMES:
+                continue
+            parts=[name for bit,name in ((1,"SHIFT"),(2,"CTRL"),(4,"ALT")) if mods&bit]
+            result["+".join(parts+[KEY_NAMES[key]])]=(flags+8*extra,outcome)
+    return result
+
+
+def resources(data,fmt,stride):
+    values=[struct.unpack_from(fmt,data,i*stride)[0] for i in range(107,173)]
+    if not all(0<=x<=2**31 and int(x)==x for x in values) or values[0]>101 or values[1]>101:
+        return -1,-1,frozenset()
+    return int(values[0])-1,int(values[1])-1,frozenset(int(x) for x in values[2:] if x)
+
+
+def find_packets(start, data):
+    for fmt in ("<d","<q"):
+        marker = struct.pack(fmt, START[0])
+        pos = data.find(marker)
+        while pos >= 0:
+            for typ, stride in LAYOUTS:
+                if typ == fmt and pos+9*stride+8 <= len(data):
+                    packet = decode(data[pos:pos+9*stride+8], fmt, stride)
+                    if packet:
+                        yield Highlight(start+pos,fmt,stride,packet[0])
+            pos = data.find(marker,pos+1)
+
+
+class Highlight:
+    def __init__(self,address,fmt,stride,tick):
+        self.address, self.fmt, self.stride = address,fmt,stride
+        self.tick = tick
+        self.updated = None
+        self.feedback = None
+        self.complete,self.stagger=False,None
+        self.resources = (-1,-1,frozenset())
+        self.status = "Жду аддон"
+        self.spell = 0
+        self.cast = (0,0)
+
+    def sample(self,game):
+        import firestorm as fs
+        self.feedback=None
+        buf = c.create_string_buffer(173*self.stride+8)
+        n = fs.size()
+        self.cast = (0,0)
+        self.status = "Нет связи с аддоном"
+        if not fs.read(game.handle,self.address,buf,len(buf),c.byref(n)) or n.value != len(buf):
+            return
+        packet = decode(buf.raw,self.fmt,self.stride)
+        if not packet:
+            return
+        tick,state,slot,key,spell = packet
+        now = time.monotonic()
+        if tick < self.tick:
+            return
+        if tick > self.tick:
+            self.updated = now
+            self.tick = tick
+        if self.updated is None or now-self.updated > .25:
+            return
+        self.feedback=feedback_rows(buf.raw,self.fmt,self.stride,tick)
+        if self.feedback is None:
+            return
+        self.complete,self.stagger=extra_state(buf.raw,self.fmt,self.stride)
+        self.resources=resources(buf.raw,self.fmt,self.stride)
+        cast,state = divmod(state,16)
+        self.cast = divmod(cast,4)
+        self.status = STATES[state]
+        self.spell = spell
+        if state == 6:
+            bar, button = divmod(slot-1,12)
+            self.status = f"Панель {bar+1} · слот {button+1} · {KEY_NAMES[key]} · spell {spell}"
+            return KEY_NAMES[key]

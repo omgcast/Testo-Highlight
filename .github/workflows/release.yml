@@ -1,0 +1,57 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/releases/v3.0.1.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - run: python -m venv venv
+      - run: .\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+      - run: .\build.cmd
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Midnight-3.0.1-Win64.zip*
+          if-no-files-found: error
+          retention-days: 3
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - name: Verify checksum
+        working-directory: dist
+        run: sha256sum -c Midnight-3.0.1-Win64.zip.sha256
+      - name: Publish v3.0.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v3.0.1 dist/Midnight-3.0.1-Win64.zip* \
+            --target "$GITHUB_SHA" --title "Midnight 3.0.1" \
+            --notes-file .github/releases/v3.0.1.md
