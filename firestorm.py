@@ -6,7 +6,7 @@ import struct
 import highlight
 import time
 
-CLIENT = r"WoW 12.0.7 - Firestorm.exe"
+CLIENT_NAMES = {os.path.normcase(name) for name in ("WoW 12.0.7 - Firestorm.exe", "WoW.exe")}
 k = c.WinDLL("kernel32", use_last_error=True)
 u = c.WinDLL("user32", use_last_error=True)
 size = c.c_size_t
@@ -64,7 +64,7 @@ class Firestorm:
             path = c.create_unicode_buffer(32768)
             n = w.DWORD(len(path))
             if (path_of(handle, 0, path, c.byref(n))
-                    and os.path.normcase(os.path.basename(path.value)) == os.path.normcase(CLIENT)):
+                    and os.path.normcase(os.path.basename(path.value)) in CLIENT_NAMES):
                 self.folder = os.path.dirname(path.value)
                 self.pid, self.handle = pid, handle
                 break

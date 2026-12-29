@@ -7,7 +7,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
-NAME = "Testo-Highlight-3.0.2-Win64.zip"
+NAME = "Testo-Highlight-3.0.3-Win64.zip"
 
 
 def package():

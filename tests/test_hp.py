@@ -7,6 +7,34 @@ import main
 from firestorm import Health
 
 
+class TestClientDiscovery(unittest.TestCase):
+    def test_client_names(self):
+        def enumerate_window(visit, flags):
+            visit(1, flags)
+
+        def window_title(hwnd, buffer, length):
+            buffer.value = "World of Warcraft"
+
+        def process_path(handle, flags, buffer, length):
+            buffer.value = "C:\\Games\\Firestorm\\" + name
+            return True
+
+        with patch("firestorm.windows", enumerate_window), patch("firestorm.title", window_title), \
+                patch("firestorm.window_pid", return_value=42), patch("firestorm.open_process", return_value=7), \
+                patch("firestorm.path_of", process_path), patch("firestorm.close") as close:
+            for name in ("WoW.exe", "WOW.EXE", "WoW 12.0.7 - Firestorm.exe"):
+                with self.subTest(name=name):
+                    game = firestorm.Firestorm()
+                    self.assertEqual(game.pid, 42)
+                    self.assertEqual(game.folder, r"C:\Games\Firestorm")
+                    game.close()
+            name = "OtherWoW.exe"
+            close.reset_mock()
+            with self.assertRaises(RuntimeError):
+                firestorm.Firestorm()
+            close.assert_called_once_with(7)
+
+
 class TestScan(unittest.TestCase):
     def setUp(self):
         self.game = firestorm.Firestorm.__new__(firestorm.Firestorm)
