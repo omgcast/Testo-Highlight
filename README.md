@@ -73,19 +73,3 @@ Double-click an activity entry for the full text. **Sent** means Windows input w
 
 Двойной щелчок открывает полную запись. «Отправлено» означает ввод Windows, «Применение подтверждено» означает ответ игры. Причина пропуска указана в журнале. Профили сохраняются в `profiles/`, журналы в `logs/`. [Подробная памятка](README.txt).
 
-## Development
-
-Use 64-bit Python 3.14 with Tcl/Tk on Windows. The desktop runtime uses the standard library. Lupa runs the Lua 5.1 fixtures and PyInstaller builds the executable.
-
-```powershell
-py -3.14 -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\venv\Scripts\python.exe -m unittest discover
-.\main.cmd
-```
-
-Run `.\build.cmd` to execute the tests, build the EXE, package a clean addon and smoke-test the extracted archive. The ZIP and its SHA-256 file are written to `dist/`. To verify a download, compare the release checksum with the output below.
-
-```powershell
-Get-FileHash .\Midnight-3.0.1-Win64.zip -Algorithm SHA256
-```
