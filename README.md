@@ -1,6 +1,6 @@
 # Testo Highlight
 
-[EN](#en) · [RU](#ru) · [Download ZIP / Скачать ZIP](https://github.com/omgcast/Testo-Highlight/releases/download/v3.0.3/Testo-Highlight-3.0.3-Win64.zip) · [Releases](https://github.com/omgcast/Testo-Highlight/releases)
+[EN](#en) · [RU](#ru) · [Download ZIP / Скачать ZIP](https://github.com/omgcast/Testo-Highlight/releases/download/v3.0.4/Testo-Highlight-3.0.4-Win64.zip) · [Releases](https://github.com/omgcast/Testo-Highlight/releases)
 
 Windows x64 · Firestorm 12.0.7 · `WoW.exe` / `WoW 12.0.7 - Firestorm.exe`
 

@@ -81,6 +81,12 @@ EN = {
     "Нет подсказки":"No recommendation","Нет способности на видимых панелях":"Not on visible bars",
     "Привязка не поддерживается":"Unsupported binding","Готово":"Ready","Нет API":"Missing API",
     "Ввод заблокирован":"Input blocked","Данные недоступны":"Unavailable",
+    "Нужна клавиша без модификаторов":"Bind a key without modifiers",
+    "Панель скрыта":"Hidden bar","Ошибка чтения кнопки":"Button read failed",
+    "Проверь стандартные панели и макросы":"Check standard bars and macros",
+    "Активно поле ввода или чат":"Chat or text field focused","Открыто меню":"Menu open",
+    "Персонаж мёртв":"Player dead","Персонаж на транспорте":"Mounted",
+    "Полёт на такси":"On taxi","Ошибка проверки состояния игрока":"Player state check failed",
     "Идёт каст":"Casting","Жду аддон":"Waiting for addon","Нет связи с аддоном":"Addon offline",
     "запусти от администратора":"check application permissions"
 }

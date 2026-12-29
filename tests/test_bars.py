@@ -1,4 +1,6 @@
+import ctypes
 import struct
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -45,6 +47,28 @@ class BarTests(unittest.TestCase):
         self.g.update()
         data = b"".join(struct.pack("<d8x",self.g.TestoHighlightPacket[i]) for i in range(1,11))
         return highlight.decode(data,"<d",16)
+
+    def test_diagnostic_packet(self):
+        self.lua.execute('C_Spell={GetSpellName=function() return "Удар света" end}')
+        signal = highlight.Highlight(0,"<d",16,0)
+        def read(handle,address,buf,length,count):
+            buf.raw = data[address:address+length]
+            ctypes.cast(count,ctypes.POINTER(ctypes.c_size_t)).contents.value = length
+            return True
+        for setup, expected in [
+            ("", "Нужна клавиша без модификаторов · Удар света · ID 321 · Панель 1 · слот 1"),
+            ("ActionButton1.IsVisible=no", "Проверь стандартные панели и макросы · Удар света · ID 321"),
+            ("C_ActionBar={FindSpellActionButtons=function() return {1} end}", "Панель скрыта · Удар света · ID 321 · Панель 1 · слот 1"),
+            ("GetCurrentKeyBoardFocus=yes", "Активно поле ввода или чат"),
+            ("GetCurrentKeyBoardFocus=no; IsMounted=yes", "Персонаж на транспорте"),
+            ("IsMounted=no; UnitAffectingCombat=no", ""),
+        ]:
+            self.lua.execute(setup)
+            self.g.update()
+            data = b"".join(struct.pack("<d8x",self.g.TestoHighlightPacket[i]) for i in range(1,200))
+            with patch("firestorm.read",read):
+                self.assertIsNone(signal.sample(SimpleNamespace(handle=None)))
+            self.assertEqual(signal.detail, expected)
 
     @patch("keys.time.monotonic",side_effect=iter(range(200)))
     @patch("keys.is_key_down",return_value=False)

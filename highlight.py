@@ -11,6 +11,32 @@ STATES = ("Загрузка", "Вне боя", "Нет враждебной це
           "Нет способности на видимых панелях", "Привязка не поддерживается",
           "Готово", "Нет API", "Ввод заблокирован", "Данные недоступны", "Идёт каст")
 LAYOUTS = [(fmt, stride) for fmt in ("<d","<q") for stride in (16, 8, 24, 32)]
+REASONS = {
+    1001: "Нужна клавиша без модификаторов",
+    1002: "Панель скрыта",
+    1003: "Ошибка чтения кнопки",
+    1004: "Проверь стандартные панели и макросы",
+    1010: "Активно поле ввода или чат",
+    1011: "Открыто меню",
+    1012: "Персонаж мёртв",
+    1013: "Персонаж на транспорте",
+    1014: "Полёт на такси",
+    1015: "Ошибка проверки состояния игрока",
+}
+
+
+def diagnostic_name(game, signal, tick):
+    import firestorm as fs
+    stride = signal.stride
+    buf = c.create_string_buffer(24*stride+8)
+    n = fs.size()
+    if not fs.read(game.handle, signal.address+174*stride, buf, len(buf), c.byref(n)) or n.value != len(buf):
+        return ""
+    words = [struct.unpack_from(signal.fmt, buf, i*stride)[0] for i in range(25)]
+    if words.pop() != tick or not all(0 <= v < 2**32 and int(v) == v for v in words):
+        return ""
+    raw = struct.pack("<24I", *map(int, words)).split(b"\0", 1)[0]
+    return " ".join(raw.decode("utf8", errors="ignore").split())
 
 
 def decode(data, fmt, stride):
@@ -100,6 +126,7 @@ class Highlight:
 
     def sample(self,game):
         import firestorm as fs
+        self.detail = ""
         self.feedback=None
         buf = c.create_string_buffer(173*self.stride+8)
         n = fs.size()
@@ -134,6 +161,16 @@ class Highlight:
         self.cast = divmod(cast,4)
         self.status = STATES[state]
         self.spell = spell
+        if state in (4,5,8,9):
+            parts = [REASONS.get(key)]
+            if spell:
+                if 1001 <= key <= 1004:
+                    parts.append(diagnostic_name(game, self, tick))
+                parts.append(f"ID {spell}")
+            if slot:
+                bar, button = divmod(slot-1,12)
+                parts.append(f"Панель {bar+1} · слот {button+1}")
+            self.detail = " · ".join(filter(None, parts))
         if state == 6:
             bar, button = divmod(slot-1,12)
             self.status = f"Панель {bar+1} · слот {button+1} · {KEY_NAMES[key]} · spell {spell}"

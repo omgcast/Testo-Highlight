@@ -629,6 +629,10 @@ class App:
             self.last = hp,maximum
         signal = self.source.highlight
         suggested = signal.sample(self.game) if signal else None
+        detail = getattr(signal, "detail", "")
+        diagnostic = signal.status if signal else ""
+        if isinstance(detail, str) and detail:
+            diagnostic += " · " + detail
         self.view.telemetry(signal)
         self.signal.set(("DPS · " if self.dps.get() else "DPS выключен · ") +
                         (signal.status if signal else "нет связи, проверь /thp"))
@@ -667,7 +671,7 @@ class App:
                 self.info.set("Нет данных контроля · проверь /thp")
             return
         if signal and signal.status in ("Ввод заблокирован", "Нет связи с аддоном", "Идёт каст", "Вне боя"):
-            self.explain("pause",mode+" · пауза · "+signal.status)
+            self.explain("pause",mode+" · пауза · "+diagnostic)
             self.info.set(mode+" · пауза · "+signal.status)
             return
         self.info.set(mode)
@@ -678,7 +682,8 @@ class App:
             return
         self.explain("pause",None)
         if self.dps.get():
-            self.explain("hint",None if suggested else "DPS · "+signal.status)
+            self.explain("hint",None if suggested or detail else "DPS · "+diagnostic)
+            self.explain("dps_detail","DPS · "+diagnostic if detail and not suggested else None)
         decision=self.rules.decide(hp,maximum,now,suggested if self.dps.get() else None,cast)
         for channel,reason in self.rules.skips.items():
             self.explain(channel,"Пропуск · "+reason)

@@ -32,7 +32,11 @@ end
 
 local function inspect(entry,spell,slots)
     local b = _G[entry.name]
-    if not b or not b:IsVisible() then return end
+    if not b then return end
+    if not b:IsVisible() then
+        if next(slots) and slots[actionOf(b)] then return -1 end
+        return
+    end
     local action = actionOf(b)
     if not action then return end
     local glow = b.AssistedCombatHighlightFrame
@@ -60,10 +64,11 @@ local function recommend()
             for _,id in ipairs(ids) do slots[id]=true end
         end
     end
-    local best,slot,key,unbound,failed=0
+    local best,slot,key,unbound,failed,hidden=0
     for index,entry in ipairs(buttons) do
         local ok,priority,code=pcall(inspect,entry,spell,slots)
         if not ok then failed=true
+        elseif priority==-1 then hidden=index
         elseif priority then
             if code==0 then unbound=index
             elseif priority>best then
@@ -73,8 +78,10 @@ local function recommend()
         end
     end
     if key then return 6,slot,key,spell end
-    if unbound then return 5,unbound,0,spell end
-    return failed and 9 or 4,0,0,spell
+    if unbound then return 5,unbound,1001,spell end
+    if hidden then return 4,hidden,1002,spell end
+    if failed then return 9,0,1003,spell end
+    return 4,0,1004,spell
 end
 
 local serial, active, locked, started = 0, false, nil, nil
@@ -132,8 +139,11 @@ local function targetCast()
 end
 
 local function eligibility()
-    if GetCurrentKeyBoardFocus() or GameMenuFrame:IsShown() or UnitIsDeadOrGhost("player")
-       or IsMounted() or UnitOnTaxi("player") then return 8 end
+    if GetCurrentKeyBoardFocus() then return 8,1010 end
+    if GameMenuFrame:IsShown() then return 8,1011 end
+    if UnitIsDeadOrGhost("player") then return 8,1012 end
+    if IsMounted() then return 8,1013 end
+    if UnitOnTaxi("player") then return 8,1014 end
     if not UnitAffectingCombat("player") then return 1 end
     if not UnitCanAttack("player","target") or UnitIsDeadOrGhost("target") then return 2 end
     if UnitCastingInfo("player") or UnitChannelInfo("player") then return 10 end
@@ -246,7 +256,7 @@ end
 
 packet[11]=290031
 for i=1,#buttons do packet[11+i]=0 end
-for i=108,174 do packet[i]=0 end
+for i=108,199 do packet[i]=0 end
 local function resources()
     local mana,max=query(UnitPower,"player",0),query(UnitPowerMax,"player",0)
     local holy=query(UnitPower,"player",9)
@@ -373,10 +383,24 @@ local function publishFeedback(tick)
     packet[174]=tick
 end
 
+local lastIssue
+local issues={"No supported binding","Hidden bar","Button read failed","No match on visible bars"}
+local function diagnostic(tick,code,slot,spell)
+    local name=query(C_Spell and C_Spell.GetSpellName,spell)
+    if type(name)~="string" then name="" end
+    for i=1,96,4 do
+        local a,b,c,d=name:byte(i,i+3)
+        packet[175+math.floor(i/4)]=(a or 0)+256*(b or 0)+65536*(c or 0)+16777216*(d or 0)
+    end
+    packet[199]=tick
+    lastIssue=string.format("tick %d | %s ID %d | %s",tick,name,spell,issues[code-1000])
+    if slot>0 then lastIssue=lastIssue..string.format(" | bar %d slot %d",math.floor((slot-1)/12)+1,(slot-1)%12+1) end
+end
+
 local function update()
-    local ok,state=pcall(eligibility)
-    local slot,key,spell
-    if not ok then state=8 end
+    local ok,state,key=pcall(eligibility)
+    local slot,spell
+    if not ok then state,key=8,1015 end
     if not state then
         local cast=targetCast()
         ok,state,slot,key,spell=pcall(recommend)
@@ -387,6 +411,7 @@ local function update()
     end
     local n=packet[4]+1
     packet[4]=n
+    if key and key>=1001 and key<=1004 then pcall(diagnostic,n,key,slot,spell) end
     publishFeedback(n)
     packet[5],packet[6],packet[7],packet[8]=state,slot or 0,key or 0,spell or 0
     packet[9]=n
@@ -399,7 +424,8 @@ SlashCmdList.TESTOHIGHLIGHT=function(msg)
         watched[id]=true
         print("Watching buff",id,"until reload")
     end
-    print("Testo Highlight 3.0 | tick",packet[4],"slot",packet[6],"spell",packet[8])
+    print("Testo Highlight 3.0.4 | tick",packet[4],"slot",packet[6],"spell",packet[8])
+    if lastIssue then print("Last DPS issue:",lastIssue) end
     local buffs={}
     for i=110,173 do
         if packet[i]>0 and packet[i]<=2147483647 then
