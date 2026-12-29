@@ -11,7 +11,7 @@ Midnight pairs a Windows app with the Testo Highlight addon. It can send key pre
 ## Quick start
 
 1. Download **TestoHighlight** from Releases. Extract it to a writable folder. No Python installation is needed.
-2. Copy the whole `TestoHighlight` folder into the game's `Interface\AddOns` directory. Check that `Interface\AddOns\TestoHighlight\TestoHighlight.toc` exists. Enable the addon and enter `/thp` in game. It should report **2.9**. Restart the game if the addon is missing.
+2. Copy the whole `TestoHighlight` folder into the game's `Interface\AddOns` directory. Check that `Interface\AddOns\TestoHighlight\TestoHighlight.toc` exists. 
 3. Run `Midnight.exe`. Enter your exact maximum HP. Open Character Info with **C** and hover over **Stamina**. Restore full health and select **Connect**. Avoid changing gear during detection. Compare the HP readings before continuing.
 4. Put the spell on a visible standard action bar and bind it in game. For a defense, check that it targets you while an enemy is selected. Choose **+ Rule**, enter the binding and HP threshold, then click the condition button. **Save as** creates a named profile.
 5. Choose **Dry run**, return to the game and check **Activity**. Press **End** to stop. Use **Insert** in the game to toggle live input. Stop before chatting, switching characters or leaving the world.
