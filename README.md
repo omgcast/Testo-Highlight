@@ -10,7 +10,7 @@ Midnight pairs a Windows app with the Testo Highlight addon. It can send key pre
 
 ## Quick start
 
-1. Download **Midnight-3.0.1-Win64.zip** from Releases. Extract it to a writable folder. No Python installation is needed.
+1. Download **TestoHighlight** from Releases. Extract it to a writable folder. No Python installation is needed.
 2. Copy the whole `TestoHighlight` folder into the game's `Interface\AddOns` directory. Check that `Interface\AddOns\TestoHighlight\TestoHighlight.toc` exists. Enable the addon and enter `/thp` in game. It should report **2.9**. Restart the game if the addon is missing.
 3. Run `Midnight.exe`. Enter your exact maximum HP. Open Character Info with **C** and hover over **Stamina**. Restore full health and select **Connect**. Avoid changing gear during detection. Compare the HP readings before continuing.
 4. Put the spell on a visible standard action bar and bind it in game. For a defense, check that it targets you while an enemy is selected. Choose **+ Rule**, enter the binding and HP threshold, then click the condition button. **Save as** creates a named profile.
@@ -62,7 +62,7 @@ Double-click an activity entry for the full text. **Sent** means Windows input w
 
 **[Скачать сборку для Windows](https://github.com/omgcast/Midnight-Firestorm/releases/latest)**. Автоматизация может нарушать правила сервера. Сборка без цифровой подписи. Программа рассчитана на Firestorm 12.0.7, лечит только своего персонажа.
 
-1. Распакуй **Midnight-3.0.1-Win64.zip** в папку с правом записи. Устанавливать Python не нужно. Скопируй папку `TestoHighlight` в `Interface\AddOns` игры. Включи аддон. Команда `/thp` должна показать версию **2.9**.
+1. Распакуй **TestoHighlight** в папку с правом записи. Устанавливать Python не нужно. Скопируй папку `TestoHighlight` в `Interface\AddOns` игры. Включи аддон. Команда `/thp` должна показать версию **2.9**.
 2. Запусти `Midnight.exe`. Введи точный максимум HP из меню персонажа **C → Выносливость**. При полном здоровье нажми **Подключить** и сравни показания. Не меняй экипировку во время поиска.
 3. Назначь клавишу на видимой стандартной панели. Проверь, что защита применяется к тебе даже с выбранным врагом. Нажми **+ Правило**. Для паладина достаточно одной строки **F · HP ≤ 80% · Подсветка способности**, если на F стоит Word of Glory. Подсветка сама по себе не гарантирует бесплатное применение.
 4. В одной строке должны выполняться все заданные условия. Несколько строк с одной клавишей дают альтернативы. Можно проверять наличие бафа, его отсутствие при полном списке, пошатывание в процентах от максимального HP или сочетание пошатывания и подсветки отвара. Пустые поля ресурсов игнорируются.
