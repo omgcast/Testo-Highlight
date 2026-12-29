@@ -1,7 +1,60 @@
+import ctypes
+from threading import Event
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
+import firestorm
 import main
 from firestorm import Health
+
+
+class TestScan(unittest.TestCase):
+    def setUp(self):
+        self.game = firestorm.Firestorm.__new__(firestorm.Firestorm)
+        self.game.handle = None
+        self.cancel = Event()
+
+    def region(self, handle, pos, out, length):
+        if pos >= 8:
+            return 0
+        region = ctypes.cast(out, ctypes.POINTER(firestorm.Region)).contents
+        region.base, region.length = pos, 4
+        region.state, region.kind, region.protect = 0x1000, 0x20000, 4
+        return length
+
+    @patch("firestorm.highlight.find_packets", return_value=[])
+    def test_short_read_does_not_pad_hp_or_bridge_gap(self, packets):
+        def read(handle, start, buf, length, count):
+            data = b"\xe8\x03" if start == 0 else b"\xe8\x03\x00\x00"
+            buf.raw = data
+            ctypes.cast(count, ctypes.POINTER(firestorm.size)).contents.value = len(data)
+            return True
+
+        with patch("firestorm.query", self.region), patch("firestorm.read", read):
+            self.assertEqual(self.game.full_health(1000, self.cancel), [4])
+        self.assertEqual(packets.call_args_list,
+                         [call(0, b"\xe8\x03"), call(4, b"\xe8\x03\x00\x00")])
+
+    def test_cancel_during_query_discards_earlier_matches(self):
+        def query(handle, pos, out, length):
+            if pos:
+                self.cancel.set()
+                return 0
+            return self.region(handle, pos, out, length)
+
+        def read(handle, start, buf, length, count):
+            buf.raw = b"\xe8\x03\x00\x00"
+            ctypes.cast(count, ctypes.POINTER(firestorm.size)).contents.value = 4
+            return True
+
+        with patch("firestorm.query", query), patch("firestorm.read", read):
+            self.assertEqual(self.game.full_health(1000, self.cancel), [])
+
+    def test_duplicate_addresses_count_once(self):
+        self.game.packets = []
+        self.game.full_health = Mock(return_value=[400, 992, 1000, 1000])
+        self.game.hp = Mock(return_value=1000)
+        source = self.game.locate(1000, self.cancel)
+        self.assertEqual(source.addresses, (400, 992, 1000))
 
 
 class TestHP(unittest.TestCase):
@@ -29,6 +82,12 @@ class TestHP(unittest.TestCase):
         self.assertEqual(self.sample([56000,56000,80400]),56000)
         self.assertEqual(self.source.maximum,80400)
 
+    def test_max_requires_consecutive_confirmations(self):
+        for maximum in [82080] * 4 + [82081] + [82080] * 4:
+            self.assertIsNone(self.sample([maximum] * 3))
+            self.assertEqual(self.source.maximum, 80400)
+        self.assertEqual(self.sample([82080] * 3), 82080)
+
     def test_lost(self):
         with self.assertRaises(RuntimeError):
             self.sample([None,None,None])
@@ -45,15 +104,11 @@ class TestHP(unittest.TestCase):
 
     def test_live_combat_desync_does_not_crash(self):
         self.assertEqual(self.sample([80400, 80400, 80400]), 80400)
-        # First two identical tear frames pause briefly.
         self.assertIsNone(self.sample([75000, 79000, 80400]))
         self.assertIsNone(self.sample([75000, 79000, 80400]))
-        # Sustained valid-range desync returns the conservative lower HP.
         self.assertEqual(self.sample([75000, 79000, 80400]), 75000)
-        # Changing values during active tanking keep returning min(first, second) without crashing.
         for hp in range(74000, 40000, -1000):
             self.assertEqual(self.sample([hp, hp + 3000, 80400]), hp)
-        # Sync restores normal reading.
         self.assertEqual(self.sample([50000, 50000, 80400]), 50000)
 
     def test_order(self):

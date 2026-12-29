@@ -1,4 +1,3 @@
--- Testo Highlight 3.0. No casting or key rebinding in the addon.
 local packet = {72513941,62948173,35719247,0,0,0,0,0,0,91372651}
 TestoHighlightPacket = packet
 local bars = {"Action","MultiBarBottomLeft","MultiBarBottomRight","MultiBarRight",
@@ -78,7 +77,6 @@ local function recommend()
     return failed and 9 or 4,0,0,spell
 end
 
--- A target cast has its own lifecycle, independent of Assisted Combat.
 local serial, active, locked, started = 0, false, nil, nil
 local function resetCast()
     active,locked,started=false,nil,nil
@@ -141,8 +139,6 @@ local function eligibility()
     if UnitCastingInfo("player") or UnitChannelInfo("player") then return 10 end
 end
 
--- Feedback for the visible action buttons. Publish only ordinary API values.
--- Each entry stores a key, availability and a per-spell outcome counter.
 local recent,sequence={},0
 local function outcome(frame,event,unit,guid,spell)
     if unit~="player" or secret(spell) or type(spell)~="number" then return end
@@ -175,7 +171,6 @@ local function keyCode(binding)
     return code and code+mods*128 or 0
 end
 
--- Read only public fields. Unknown is never a green light.
 local function public(v)
     if not secret(v) then return v end
 end
@@ -238,7 +233,6 @@ local function feedbackRow(e)
     end
     local event=math.max(recent[base] or 0,recent[id] or 0)
     local ok,flags,usable=pcall(available,action,id)
-    -- Separate public usability and spell activation from cooldown and aura identity.
     local extra=0
     if ok and usable then
         extra=1
@@ -250,11 +244,8 @@ local function feedbackRow(e)
     return a+bkey*1024+((ok and flags or 0)+event*8)*1048576+extra*17592186044416
 end
 
--- Preallocate once so the adapter can read one consistent snapshot.
 packet[11]=290031
 for i=1,#buttons do packet[11+i]=0 end
--- 108 mana %, 109 Holy Power (both +1, zero means unavailable).
--- 110..173 public helpful aura IDs followed by name tokens, 174 closing tick.
 for i=108,174 do packet[i]=0 end
 local function resources()
     local mana,max=query(UnitPower,"player",0),query(UnitPowerMax,"player",0)
@@ -263,7 +254,6 @@ local function resources()
     if holy then packet[109]=1+holy end
 end
 
--- Exact lookups complement enumeration, which can omit individual aura IDs.
 local watched={}
 for _,id in ipairs(TestoHighlightBuffIDs or {}) do
     if type(id)=="number" and id>0 and id<=2147483647 and id==math.floor(id) then
@@ -282,7 +272,6 @@ end
 local function packSlots(...)
     return {count=select("#",...),...}
 end
--- Keep all intermediate integers exact in Lua 5.1 doubles. See conditions.name_token.
 local nameCache={}
 local function lowerRussian(pair)
     local a,b=pair:byte(1,2)
@@ -297,7 +286,7 @@ local function nameToken(name)
     if type(name)~="string" or name=="" then return end
     if nameCache[name] then return nameCache[name] end
     local text=name:gsub("\194\160"," "):gsub("%s+"," "):gsub("^ ",""):gsub(" $","")
-    text=text:lower():gsub("[\208\209][\128-\191]",lowerRussian)
+    text=text:gsub("[A-Z]",function(c) return string.char(c:byte()+32) end):gsub("[\208\209][\128-\191]",lowerRussian)
     local token=1
     for i=1,#text do token=(token*251+text:byte(i))%17592186044399 end
     token=17592186044416+token
@@ -340,7 +329,6 @@ local function helpful()
         local ok,value,aura=pcall(directAura,api,id)
         if ok and value then add(value) remember(aura,value) end
     end
-    -- Enumerate current public effects immediately, even before a profile reload.
     if api.GetAuraSlots and api.GetAuraDataBySlot then
         local slots=packSlots(pcall(api.GetAuraSlots,"player","HELPFUL",128))
         if slots[1] then
@@ -381,7 +369,6 @@ local function publishFeedback(tick)
     local ok,complete,namesComplete=pcall(helpful)
     local stagger=query(UnitStagger,"player")
     if type(stagger)~="number" or stagger<0 or stagger>1000000000 then stagger=-1 end
-    -- Upper digits carry public stagger damage + 1 and a complete-scan bit.
     packet[11]=(ok and namesComplete and 300032 or 300031)+1000000*(2*(math.floor(stagger)+1)+(ok and complete and 1 or 0))
     packet[174]=tick
 end

@@ -160,7 +160,6 @@ class FeedbackTests(unittest.TestCase):
         self.assertIsNone(self.step(0,1,{"0":(2,0),"3":(3,0),"4":(3,0)}))
         self.assertEqual(self.step(.05,1,{"0":(2,0),"3":(1,0)}),"3")
     def test_recorded_replay(self):
-        # Only use the captured timings. The old version never recorded acknowledgements.
         self.assertEqual(self.step(100.55,52),"0")
         self.assertEqual(self.step(101.11,52),"3")
         self.step(102.06,0)
@@ -171,7 +170,7 @@ class FeedbackTests(unittest.TestCase):
         self.step(114.68,0)
         self.assertEqual(self.step(122.64,56),"0")
         self.step(124.15,0)
-        self.assertEqual(self.step(127.85,57),"3")  # repeated missing acknowledgements delay 0
+        self.assertEqual(self.step(127.85,57),"3")
 
     def test_backoff(self):
         for kind in ("heal","dps","kick","stun"):

@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from messages import translate
 
 PALETTES = {
-    # window, surface, border, ink, secondary text, input, button, hover, action, action text, accent
     "dark": ("#0e1422","#171f30","#344259","#f1f6ff","#a8bbd6","#101727","#243c63","#335583","#2462d7","#ffffff","#85b7ff"),
     "light": ("#ffffff","#ffffff","#181818","#101010","#494949","#ffffff","#e4e4e4","#cecece","#bcbcbc","#000000","#181818"),
     "pink": ("#ffe2ee","#fff0f6","#bf7296","#000000","#180a11","#fffbfd","#e969a4","#fa9dc7","#db508f","#000000","#220612"),
@@ -79,7 +78,7 @@ class Dashboard:
     def __init__(self,a):
         self.a=a
         root=a.root
-        root.title("Midnight")
+        root.title("Testo Highlight")
         root.resizable(False,False)
         p=self.p=SimpleNamespace(**dict(zip(
             "bg card edge ink dim input button hover action on accent".split(),PALETTES[a.library.theme])))
@@ -139,7 +138,7 @@ class Dashboard:
         guide=t("Пример для паладина\nF · HP ≤ 80% · Подсветка способности. Достаточно одной строки.\n\nВсе условия в строке должны совпасть. Строки проверяются сверху вниз. Повтор клавиши в разных строках означает ИЛИ.\n\nЗелёная точка — клавиша готова. Причину пропуска смотри в журнале. Для копии выбери «Сохранить как».",
                 "Paladin example\nF · HP ≤ 80% · Spell activation. One row is enough.\n\nAll conditions in one row must match. Rows are checked from the top. Repeat a key only for alternative rules.\n\nA green dot means the key is ready. See Activity for skipped actions. Use Save as to keep your setup.")
         from tkinter import messagebox
-        self.btn(row,t("?  Справка","?  Help"),lambda:messagebox.showinfo("Midnight",guide,parent=root),guide,small=True).pack(side="left",padx=10)
+        self.btn(row,t("?  Справка","?  Help"),lambda:messagebox.showinfo("Testo Highlight",guide,parent=root),guide,small=True).pack(side="left",padx=10)
         add=self.btn(row,t("+  Правило","+  Rule"),lambda:self.change("add"),t("Добавить защиту в конец списка. Сначала проверяются верхние правила.","Append a defensive ability. Rules at the top are checked first."))
         add.pack(side="right")
         a.fields.append(add)
@@ -187,7 +186,7 @@ class Dashboard:
         a.log=tk.Listbox(panel,height=5,width=72,font=("Consolas",10),bg=p.card,fg=p.ink,
                          relief="flat",highlightthickness=0,selectbackground=p.action,selectforeground=p.on,bd=0)
         a.log.pack(fill="x",pady=(4,0))
-        a.log.bind("<Double-Button-1>",lambda e:messagebox.showinfo("Midnight",a.log.get(a.log.nearest(e.y)),parent=root) if a.log.size() else None)
+        a.log.bind("<Double-Button-1>",lambda e:messagebox.showinfo("Testo Highlight",a.log.get(a.log.nearest(e.y)),parent=root) if a.log.size() else None)
         Tip(a.log,t("Двойной щелчок открывает событие целиком. В окне хранится 150 событий.","Double-click for the full message. The view holds 150 events."))
         for msg in a.history:
             a.log.insert("end",translate(msg,a.library.lang))
@@ -335,6 +334,13 @@ class Dashboard:
             status=t("Тест","Dry run") if a.dry else t("Активно","Live")
         elif a.source:
             status=t("Наблюдение","Monitoring")
+        if a.offline:
+            a.root.title("Testo Highlight · "+t("Редактор профилей","Profile editor"))
+            a.search.pack_forget()
+            a.button.master.pack_forget()
+            a.signal.set("")
+            a.info.set(t("Только профили. Подключение к игре и ввод отключены.","Profiles only. Game access and input are disabled."))
+            status=t("Офлайн","Offline")
         self.status.configure(text="●   "+status)
 
     def edit_control(self,name,index=None):
@@ -422,8 +428,8 @@ class Dashboard:
         return [
             ("",t("Только HP","HP only"),t("Без дополнительных требований. Ману и силу Света можно указать ниже.","No extra requirement. You can still set resources below.")),
             ("PROC",t("Подсветка способности","Spell activation"),t("Игра выделила способность. Для бесплатного Word of Glory начни с этой настройки. Подсветка не гарантирует нулевую стоимость.","The spell is highlighted. Start here for Word of Glory. A highlight does not guarantee a free cast.")),
-            ("id",t("Баф активен","Buff active"),t("Нужен баф на себе. Укажи ID эффекта из /thp. Скрытый баф не подходит.","Requires a player buff. Enter its effect ID from /thp. Hidden buffs cannot match.")),
-            ("!",t("Баф отсутствует","Buff absent"),t("Например, для блока. При неполном списке бафов правило пропускается.","For example, Shield Block. Incomplete aura data blocks this rule.")),
+            ("id",t("Баф активен","Buff active"),t("Введи ID или полное название бафа на языке игры, например Shield Block. Регистр не важен. Скрытый баф не подходит.","Enter the buff ID or full name in the game language, e.g. Shield Block. Case is ignored. Hidden buffs cannot match.")),
+            ("!",t("Баф отсутствует","Buff absent"),t("ID или полное название на языке игры. Если баф скрыт, укажи его длительность для оценки или оставь секунды пустыми для пропуска.","Enter the ID or full name in the game language. If hidden, leave seconds blank to skip or enter the duration to estimate after a cast.")),
             ("S",t("Пошатывание","Stagger"),t("Минимум отложенного урона в процентах от максимального HP.","Minimum stagger damage as a percentage of maximum HP.")),
             ("S+",t("Пошатывание и подсветка","Stagger and activation"),t("Нужны и порог отложенного урона, и подсветка отвара.","Requires both the damage threshold and brew activation."))]
 
@@ -432,12 +438,17 @@ class Dashboard:
             return value,""
         if value.startswith("S"):
             return ("S+" if "+" in value else "S"),value[1:].split("+")[0]
-        return ("!",value[1:]) if value.startswith("!") else ("id",value)
+        if value.startswith("!"):
+            return "!",value[1:].removeprefix("=")
+        return "id",value.removeprefix("=")
 
     def summary(self,row):
         t=self.a.t
         _,_,m,h,b=[v.get() for v in row]
         mode,value=self.mode(b)
+        if mode=="!" and "@" in value:
+            effect,seconds=value.split("@",1)
+            value=effect+t(" ≈"," ≈")+seconds+t(" с"," s")
         title=next(text for code,text,_ in self.modes() if code==mode)
         parts=[title+(" ≥ "+value+"%" if mode.startswith("S") else " "+value)] if mode else []
         if m:
@@ -455,6 +466,8 @@ class Dashboard:
         top.transient(a.root)
         top.resizable(False,False)
         mode,value=self.mode(row[4].get())
+        value,_,seconds=value.partition("@")
+        duration=tk.StringVar(top,value=seconds)
         modes=self.modes()
         select=ttk.Combobox(top,values=[v[1] for v in modes],state="readonly",width=34,font=("Segoe UI",11))
         select.current(next(i for i,v in enumerate(modes) if v[0]==mode))
@@ -469,9 +482,10 @@ class Dashboard:
             label=self.label(line,name)
             label.pack(side="left")
             Tip(label,tip)
-            self.entry(line,var,12,tip).pack(side="right",ipady=4)
+            self.entry(line,var,25 if var is arg else 12,tip).pack(side="right",ipady=4)
             return line,label
-        extra,label=field("",arg,t("ID бафа или порог пошатывания.","Buff ID or stagger threshold."))
+        extra,label=field("",arg,t("Полное название из /thp, ID бафа или порог пошатывания.","Full name from /thp, buff ID or stagger threshold."))
+        timer,_=field(t("Если скрыт, сек","If hidden, sec"),duration,t("Длительность бафа в секундах, 1–999. Пусто для строгой проверки. Оценка не учитывает досрочное снятие или продление.","Buff duration in seconds, 1–999. Blank for strict checks. Estimates miss early removal or extensions."))
         mline,_=field(t("Мана ≥ %","Mana ≥ %"),mana,t("0–100. Пусто — любое значение.","0–100. Blank ignores mana."))
         field(t("Сила Света","Holy Power"),holy,t("3 — минимум три. <3 — меньше трёх при подтверждённой доступности. Пусто — без проверки.","3 means at least three. <3 requires fewer than three and confirmed usability. Blank ignores this."))
         error=self.label(top,t("Пустые поля игнорируются","Blank fields are ignored"),p.dim,9)
@@ -482,10 +496,15 @@ class Dashboard:
             if code in ("","PROC"):
                 extra.pack_forget()
             else:
-                label.configure(text=t("Порог, % HP","Threshold, % HP") if code.startswith("S") else t("ID бафа","Buff ID"))
+                label.configure(text=t("Порог, % HP","Threshold, % HP") if code.startswith("S") else t("ID или название","ID or name"))
                 extra.pack(before=mline,fill="x",pady=4)
+            if code=="!":
+                timer.pack(before=mline,fill="x",pady=4)
+            else:
+                timer.pack_forget()
             if event:
                 arg.set("")
+                duration.set("")
         select.bind("<<ComboboxSelected>>",refresh)
         refresh()
         def accept(event=None):
@@ -493,13 +512,17 @@ class Dashboard:
             code=modes[select.current()][0]
             v=arg.get().strip()
             b=code if code in ("","PROC") else ("S"+v+"+PROC" if code=="S+" else ("" if code=="id" else code)+v)
+            if code in ("id","!") and not v.isdecimal():
+                b=("!=" if code=="!" else "=")+v
+            if code=="!" and duration.get().strip():
+                b+="@"+duration.get().strip()
             vals=[mana.get().strip(),holy.get().strip(),b]
             try:
-                if code not in ("","PROC") and not v.isdecimal():
+                if (code.startswith("S") and not v.isdecimal()) or "@" in v:
                     raise ValueError
                 Rules([["F",80,*vals]])
             except ValueError:
-                error.configure(text=t("Проверь ID, порог и ресурсы","Check ID, threshold and resources"))
+                error.configure(text=t("Проверь название, ID, порог и ресурсы","Check name, ID, threshold and resources"))
                 return
             for var,val in zip(row[2:],vals):
                 var.set(val)

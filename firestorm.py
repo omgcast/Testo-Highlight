@@ -65,7 +65,7 @@ class Firestorm:
             n = w.DWORD(len(path))
             if (path_of(handle, 0, path, c.byref(n))
                     and os.path.normcase(os.path.basename(path.value)) == os.path.normcase(CLIENT)):
-                self.folder=os.path.dirname(path.value)
+                self.folder = os.path.dirname(path.value)
                 self.pid, self.handle = pid, handle
                 break
             close(handle)
@@ -97,9 +97,15 @@ class Firestorm:
         self.packets = []
         tail = b''
         previous_end = 0
-        while not cancel.is_set() and query(self.handle, pos, c.byref(region), c.sizeof(region)):
+        while True:
+            if cancel.is_set():
+                return []
+            found = query(self.handle, pos, c.byref(region), c.sizeof(region))
+            if cancel.is_set():
+                return []
+            if not found:
+                break
             pos = region.base + region.length
-            # Only committed private read/write regions, skip guards and mapped assets.
             if (region.state, region.kind, region.protect) != (0x1000, 0x20000, 4):
                 continue
             for start in range(region.base, pos, 1024*1024):
@@ -108,13 +114,17 @@ class Firestorm:
                 length = min(pos-start, 1024*1024)
                 buf = c.create_string_buffer(length)
                 n = size()
-                if not read(self.handle, start, buf, length, c.byref(n)):
+                ok = read(self.handle, start, buf, length, c.byref(n))
+                if cancel.is_set():
+                    return []
+                if not ok or not n.value:
                     continue
-                data = buf.raw
+                data = buf.raw[:n.value]
                 if previous_end != start:
                     tail = b''
                 self.packets.extend(highlight.find_packets(start-len(tail), tail+data))
-                tail, previous_end = data[-296:], start+length
+                tail = data[-296:]
+                previous_end = start + len(data)
                 offset = data.find(target)
                 while offset >= 0:
                     if offset % 4 == 0:
@@ -128,8 +138,6 @@ class Firestorm:
         matches = set(self.full_health(maximum, cancel))
         if cancel.is_set():
             raise RuntimeError("Подключение отменено")
-        # Require a full-health match at discovery. A maximum plus two
-        # equal smaller numbers is not unique enough on this client.
         triples = [(x-600,x-8,x) for x in matches if x-600 in matches and x-8 in matches]
         if len(triples) != 1:
             raise RuntimeError(f"Групп HP найдено {len(triples)}. Уточни максимум и повтори при полном HP.")

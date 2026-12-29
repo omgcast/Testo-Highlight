@@ -1,11 +1,54 @@
 ﻿import struct
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 import highlight
 import main
 
 
 class ActionTests(TestCase):
+    @patch("main.random.randint",return_value=15)
+    def test_dps_wait_does_not_delay_urgent_actions(self,rand):
+        rules=main.Rules([("9",90,"","","")],{"kick":[["G"]]})
+        rules.observed={key:(1,0) for key in "796G"}
+        rules.sent("dps","7",(0,0),0)
+        self.assertIsNone(rules.decide(100,100,.451,"6",(0,0)))
+        self.assertEqual(rules.decide(100,100,.466,"6",(0,0)),("dps","6"))
+        self.assertEqual(rules.decide(30,100,.451,"6",(0,0)),("heal","9"))
+        self.assertEqual(rules.decide(100,100,.1,"6",(1,1)),("kick","G"))
+        rand.assert_called_once_with(0,15)
+        self.app.rules=rules
+        with patch("main.time.monotonic",return_value=.451):
+            self.assertIn(main.App.poll_ms(self.app),(14,15))
+
+    @patch("keys.is_key_down",return_value=False)
+    @patch("keys._vk_event")
+    def test_hold_bounds(self,event,down):
+        for ms in (28,50):
+            elapsed=[]
+            with patch("keys.random.randint",return_value=ms) as rand, \
+                    patch("keys.time.monotonic",side_effect=lambda:sum(elapsed)), \
+                    patch("keys.time.sleep",side_effect=elapsed.append):
+                self.assertTrue(main.keys.send_binding("7",lambda:True))
+                rand.assert_called_once_with(28,50)
+                self.assertAlmostEqual(sum(elapsed),ms/1000)
+                self.assertLessEqual(max(elapsed),.008)
+
+    @patch("keys._vk_event")
+    def test_end_during_hold(self,event):
+        def down(vk):
+            return vk==main.keys.STOP_VK and event.called
+        with patch("keys.is_key_down",side_effect=down):
+            main.App.update_hp(self.app)
+        self.app.stop.assert_called_once()
+        self.assertEqual(event.call_args_list,[call(48),call(48,True)])
+
+    @patch("keys.is_key_down",return_value=False)
+    @patch("keys._vk_event")
+    def test_focus_lost_during_combo(self,event,down):
+        self.assertTrue(main.keys.send_binding("CTRL+7",lambda:True,
+            active=lambda:event.call_count<2))
+        self.assertEqual(event.call_args_list,[call(17),call(55),call(55,True),call(17,True)])
+
     def test_marker(self):
         data = b"".join(struct.pack("<d8x",x) for x in
                         (*highlight.START,41,6,7,55,12345,41,highlight.END))

@@ -46,10 +46,10 @@ class BarTests(unittest.TestCase):
         data = b"".join(struct.pack("<d8x",self.g.TestoHighlightPacket[i]) for i in range(1,11))
         return highlight.decode(data,"<d",16)
 
-    @patch("keys.time.sleep")
+    @patch("keys.time.monotonic",side_effect=iter(range(200)))
     @patch("keys.is_key_down",return_value=False)
     @patch("keys.user32.SendInput",return_value=1)
-    def test_keys(self,send,down,sleep):
+    def test_keys(self,send,down,clock):
         self.lua.execute("MultiBarBottomLeftButton4={IsVisible=yes,action=64}")
         self.g.expected="MULTIACTIONBAR1BUTTON4"
         for name in list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-=")+[f"F{i}" for i in range(1,13)]:
@@ -120,7 +120,7 @@ class BarTests(unittest.TestCase):
         """)
         self.assertEqual(read(),(2,2))
         self.lua.execute("function issecretvalue(x) return x==true end")
-        self.assertEqual(read(),(2,2))  # retain the known flag until the cast ends
+        self.assertEqual(read(),(2,2))
         self.lua.execute("UnitChannelInfo=no")
         self.assertEqual(read(),(0,0))
         self.lua.execute("function UnitCastingInfo(u) if u=='target' then return 'Web Bolt',nil,nil,nil,nil,nil,nil,true end end")
@@ -188,6 +188,49 @@ class BarTests(unittest.TestCase):
         self.assertEqual(read()["0"],(2,5))
         self.lua.execute("C_Spell.GetSpellCooldown=function() return {isActive=false,duration=15} end")
         self.assertEqual(read()["0"],(1,5))
+
+    def test_localized_names(self):
+        self.lua.execute("""
+            C_UnitAuras={GetAuraDataByIndex=function(u,i)
+                if i==1 then return {spellId=132404,name="Shield Block"} end
+                if i==2 then return {name="БЛОК ЩИТОМ"} end
+                if i==3 then return {spellId=190456} end
+            end}
+            C_Spell={GetSpellName=function(id) if id==190456 then return "Ignore Pain" end end}
+        """)
+        self.g.update()
+        pkt=self.g.TestoHighlightPacket
+        data=b"".join(struct.pack("<d8x",pkt[i]) for i in range(1,175))
+        self.assertEqual(pkt[11]%1000000,300032)
+        self.assertFalse(highlight.extra_state(data,"<d",16)[0])
+        for condition,choice in [("=shield   block","F"),("=Блок щитом","F"),
+                                 ("=Ignore Pain","F"),("=Block",None),
+                                 ("!=Shield Block@8",None),("!=Other","F")]:
+            r=Rules([["F",100,"","",condition]])
+            r.resources=highlight.resources(data,"<d",16)
+            self.assertIn(132404,r.resources[2])
+            r.names_complete=True
+            r.observed={"F":(9,0)}
+            self.assertEqual(r.choose(90,100,1),choice,condition)
+
+    def test_named_hidden_and_legacy(self):
+        self.lua.execute("""
+            C_UnitAuras={GetAuraDataByIndex=function(u,i)
+                if i==1 then return {spellId=11,name="Hidden"} end end}
+            function issecretvalue(v) return v=="Hidden" end
+        """)
+        self.g.update()
+        self.assertEqual(self.g.TestoHighlightPacket[11]%1000000,300031)
+        r=Rules([["F",100,"","","!=Hidden@8"]])
+        r.observed={"F":(9,0)}
+        r.complete=True
+        self.assertIsNone(r.choose(90,100,1))
+        r.names_complete=False
+        r.observe(1,r.observed,(0,0),print)
+        self.assertEqual(r.choose(90,100,1),"F")
+        r.observe(2,{"F":(9,3)},(0,0),print)
+        self.assertIsNone(r.choose(90,100,9))
+        self.assertEqual(r.choose(90,100,10),"F")
 
     def test_public_resources(self):
         self.lua.execute("""

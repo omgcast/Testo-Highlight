@@ -1,4 +1,5 @@
 import ctypes
+import random
 from contextlib import ExitStack
 import time
 from ctypes import wintypes
@@ -6,8 +7,8 @@ from ctypes import wintypes
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 ULONG_PTR = ctypes.c_size_t
 INPUT_KEYBOARD = 1
-TOGGLE_VK = 0x2D  # Insert
-STOP_VK = 0x23    # End
+TOGGLE_VK = 0x2D
+STOP_VK = 0x23
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_SCANCODE = 0x0008
@@ -96,15 +97,26 @@ def parse_binding(binding):
     return [VK[p] for p in parts]
 
 
-def send_binding(binding, ready, hold_seconds=0.05):
+def send_binding(binding, ready, hold_seconds=None, *, active=None):
     keys = parse_binding(binding)
-    if any(is_key_down(vk) for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C, STOP_VK, keys[-1])):
+    guards = (0x10, 0x11, 0x12, 0x5B, 0x5C, keys[-1])
+    if active is None:
+        active = lambda: not is_key_down(STOP_VK)
+    if not active() or any(is_key_down(vk) for vk in guards):
         return False
+    duration = random.randint(28, 50)/1000 if hold_seconds is None else max(0.02, float(hold_seconds))
     with ExitStack() as releases:
-        for vk in keys:
-            if not ready():
+        for index, vk in enumerate(keys):
+            if not ready() or not active():
+                return False
+            if any(is_key_down(key) for key in guards if key not in keys[:index]):
                 return False
             _vk_event(vk)
             releases.callback(_vk_event, vk, True)
-        time.sleep(max(0.02, float(hold_seconds)))
+        deadline = time.monotonic() + duration
+        while active():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(0.008, remaining))
     return True

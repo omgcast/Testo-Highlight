@@ -37,7 +37,7 @@ def extra_state(data,fmt,stride):
     if not 0<=value<2**52 or value!=int(value):
         return None
     meta,version=divmod(int(value),1000000)
-    if version!=290031:
+    if version not in (290031,300031,300032):
         return None
     amount,complete=divmod(meta,2)
     return bool(complete),amount-1 if amount else None
@@ -67,7 +67,7 @@ def feedback_rows(data,fmt,stride,tick):
 
 def resources(data,fmt,stride):
     values=[struct.unpack_from(fmt,data,i*stride)[0] for i in range(107,173)]
-    if not all(0<=x<=2**31 and int(x)==x for x in values) or values[0]>101 or values[1]>101:
+    if not all((0<=x<=2**31 or 2**44<=x<2**45) and int(x)==x for x in values) or values[0]>101 or values[1]>101:
         return -1,-1,frozenset()
     return int(values[0])-1,int(values[1])-1,frozenset(int(x) for x in values[2:] if x)
 
@@ -92,6 +92,7 @@ class Highlight:
         self.updated = None
         self.feedback = None
         self.complete,self.stagger=False,None
+        self.names_complete=None
         self.resources = (-1,-1,frozenset())
         self.status = "Жду аддон"
         self.spell = 0
@@ -122,7 +123,13 @@ class Highlight:
         if self.feedback is None:
             return
         self.complete,self.stagger=extra_state(buf.raw,self.fmt,self.stride)
+        version=int(struct.unpack_from(self.fmt,buf.raw,10*self.stride)[0])%1000000
+        self.names_complete={300031:False,300032:True}.get(version)
         self.resources=resources(buf.raw,self.fmt,self.stride)
+        if self.resources[:2]==(-1,-1) and not self.resources[2]:
+            if any(struct.unpack_from(self.fmt,buf.raw,i*self.stride)[0] for i in range(107,173)):
+                self.feedback=None
+                return
         cast,state = divmod(state,16)
         self.cast = divmod(cast,4)
         self.status = STATES[state]

@@ -25,6 +25,16 @@ class DashboardTests(unittest.TestCase):
         self.app.profile.set("Working")
         self.app.load_profile()
 
+    def test_named_profile(self):
+        a=self.app
+        for text,mode in [("=Shield Block","id"),("!=Блок щитом@8","!")]:
+            a.rows[0][4].set(text)
+            a.save_profile()
+            a.load_profile()
+            self.assertEqual(a.snapshot()["rows"][0][4],text)
+            self.assertEqual(a.view.mode(text)[0],mode)
+            self.assertIn(text.split("=")[1].split("@")[0],a.view.summary(a.rows[0]))
+
     def test_edit_and_restore(self):
         a=self.app
         for i in range(6):
@@ -151,4 +161,4 @@ class DashboardTests(unittest.TestCase):
     def test_log_dedupe(self):
         for i in range(100):
             self.app.explain(1,"PROC OFF")
-        self.assertEqual((self.settings.parent.parent/"logs/Midnight.log").read_text(encoding="utf8").count("PROC OFF"),1)
+        self.assertEqual((self.settings.parent.parent/"logs/Testo Highlight.log").read_text(encoding="utf8").count("PROC OFF"),1)

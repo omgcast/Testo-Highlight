@@ -200,7 +200,11 @@ def buff_ids(profiles):
         for row in rows:
             if not isinstance(row,(list,tuple)) or len(row)!=5 or not row[0]:
                 continue
-            value=str(row[4]).strip().lstrip("!")
+            from conditions import split_estimate
+            try:
+                value=split_estimate(row[4])[0].lstrip("!")
+            except ValueError:
+                continue
             if value.isdecimal() and len(value)<=10 and 0<int(value)<=2147483647:
                 ids.add(int(value))
     return sorted(ids)

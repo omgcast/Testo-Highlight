@@ -1,5 +1,7 @@
 from pathlib import Path
 import queue
+import math
+import random
 import threading
 import time
 import tkinter as tk
@@ -12,9 +14,15 @@ import sys
 import logging
 from logging.handlers import RotatingFileHandler
 
-import firestorm
-import keys
-from highlight import KEY_NAMES
+try:
+    import firestorm
+    import keys
+    from highlight import KEY_NAMES
+except ModuleNotFoundError as error:
+    if error.name not in ("firestorm","keys","highlight"):
+        raise
+    firestorm=keys=None
+    KEY_NAMES=dict(enumerate(list("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-=")+[f"F{i}" for i in range(1,13)]))
 
 
 HOME = Path(sys.executable if getattr(sys, "frozen", False) else __file__).parent
@@ -22,7 +30,10 @@ HOME = Path(sys.executable if getattr(sys, "frozen", False) else __file__).paren
 
 def control_key(text):
     parts=[part.strip().upper() for part in text.split("+")]
-    keys.parse_binding(text)
+    if keys is not None:
+        keys.parse_binding(text)
+    elif len(set(parts))!=len(parts) or any(m not in ("SHIFT","CTRL","ALT") for m in parts[:-1]):
+        raise ValueError("Invalid binding")
     if parts[-1] not in KEY_NAMES.values():
         raise ValueError("Unsupported key")
     return "+".join([m for m in ("SHIFT","CTRL","ALT") if m in parts]+[parts[-1]])
@@ -32,11 +43,21 @@ class Rules:
     def __init__(self, rows, controls=None):
         self.rows=[]
         self.row_numbers=[]
+        self.estimates={}
+        self.names={}
+        self.names_complete=None
+        self.aura_since={}
+        self.last_event={}
         for number,(key,hp,mana,holy,buff) in enumerate(rows,1):
             if not key.strip():
                 continue
             below=str(holy).strip().startswith("<")
+            buff,duration=conditions.split_estimate(buff)
             condition=conditions.parse(buff)
+            if buff.startswith(('=','!=')):
+                self.names[number]=buff.split('=',1)[1]
+            if duration:
+                self.estimates[number]=(control_key(key),-condition,duration)
             values=[int(v) if str(v).strip() else None for v in
                     (hp,mana,str(holy).strip()[1:] if below else holy,"")]
             if values[0] is None or any(v is not None and not lo<=v<=hi
@@ -68,6 +89,7 @@ class Rules:
         self.failures={}
         self.until={}
         self.next=0
+        self.next_dps=0
         self.blocked_until=0
         self.last_heal=False
         self.serial=0
@@ -76,7 +98,24 @@ class Rules:
         self.reason=""
         self.skips={}
 
+    def track_auras(self,now,feedback):
+        events={}
+        for key,aura,_ in self.estimates.values():
+            event=feedback.get(key,(0,None))[1]
+            previous=self.last_event.get(key)
+            if event is not None:
+                events[key]=event
+            if aura in self.resources[2]:
+                self.aura_since[aura]=now
+            elif (self.names_complete if aura>=conditions.NAME_BASE else self.complete):
+                self.aura_since.pop(aura,None)
+            elif previous is not None and event and event!=previous and event%2:
+                self.aura_since[aura]=now
+
+        self.last_event.update(events)
+
     def observe(self,now,feedback,cast,note):
+        self.track_auras(now,feedback)
         self.observed=feedback
         for key,(start,prior,serial) in list(self.pending.items()):
             flags,event=feedback.get(key,(0,prior))
@@ -142,6 +181,10 @@ class Rules:
         for index,(key,threshold,m,h,b) in zip(self.row_numbers,self.rows):
             flags=self.observed.get(key,(0,0))[0]
             label=f"!{-b}" if isinstance(b,int) and b<0 else str(b or "")
+            effect=self.names.get(index,label.lstrip("!"))
+            complete=self.names_complete if index in self.names else self.complete
+            if index in self.names:
+                label=("!" if b<0 else "")+effect
             reason=""
             if hp*100>maximum*threshold:
                 reason=f"HP > {threshold}%"
@@ -153,15 +196,27 @@ class Rules:
                 reason=f"Holy ≥ {-h}" if holy>=-h else "доступность не подтверждена"
             elif h is not None and h>=0 and holy<h:
                 reason=f"Holy < {h}"
-            elif not conditions.matches(b,flags,buffs,self.complete,self.stagger,maximum):
+            elif index in self.names and complete is None:
+                reason="Обнови Testo Highlight и введи /reload"
+            elif index in self.estimates and not complete and -b not in buffs:
+                duration=self.estimates[index][2]
+                since=self.aura_since.get(-b)
+                label=f"{effect} · оценка {duration} с"
+                if since is not None and now-since<duration:
+                    reason=label
+                else:
+                    reason=self.blocked(key,now,True)
+                    if not reason and not flags&8:
+                        reason="доступность не подтверждена"
+            elif not conditions.matches(b,flags,buffs,complete,self.stagger,maximum):
                 if b=="PROC":
                     reason="PROC OFF"
                 elif isinstance(b,str):
                     reason="пошатывание скрыто" if self.stagger is None else f"{label} · {100*self.stagger/maximum:.0f}% · PROC "+("ON" if flags&16 else "OFF")
                 elif b<0:
-                    reason=f"{-b} · "+("Баф активен" if -b in buffs else "неполные данные")
+                    reason=f"{effect} · "+("Баф активен" if -b in buffs else "неполные данные")
                 else:
-                    reason=f"{b} · Баф не виден аддону"
+                    reason=f"{effect} · Баф не виден аддону"
             else:
                 reason=self.blocked(key,now,True)
             if reason:
@@ -195,7 +250,9 @@ class Rules:
         if defense and not (attack and self.last_heal):
             return "heal",defense
         if attack:
-            return "dps",suggestion
+            if now>=self.next_dps:
+                return "dps",suggestion
+            return
         if suggestion or cast[0] or any(100*hp<=maximum*r[1] for r in self.rows):
             self.reason="Ожидание готовности или условий"
 
@@ -209,6 +266,9 @@ class Rules:
         else:
             self.last_heal=kind=="heal"
         self.next=now+(.15 if control else .45)
+        self.next_dps=self.next
+        if kind=="dps" and not simulate:
+            self.next_dps+=random.randint(0,15)/1000
         if simulate:
             self.until[key]=now+1
         else:
@@ -216,7 +276,10 @@ class Rules:
 
 
 class App:
+    offline=False
     def __init__(self, root):
+        if not self.offline and keys is None:
+            raise RuntimeError("Missing game modules")
         self.root = root
         self.game = self.source = self.rules = self.worker = None
         self.cancel = threading.Event()
@@ -268,7 +331,7 @@ class App:
         if maximum!="" and not 1000<=maximum<=100_000_000:
             raise ValueError("Проверь максимальное HP")
         try:
-            rows=[[str(x).strip().upper() for x in row] for row in cfg["rows"]]
+            rows=[[str(x).strip() if i==4 and "=" in str(x) else str(x).strip().upper() for i,x in enumerate(row)] for row in cfg["rows"]]
             Rules(rows)
         except (ValueError,TypeError,AttributeError):
             raise ValueError("Проверь клавишу, HP, ману, силу Света и ID бафа") from None
@@ -397,9 +460,9 @@ class App:
                 if self.journal is None:
                     path=HOME/"logs"
                     path.mkdir(exist_ok=True)
-                    self.journal=RotatingFileHandler(path/"Midnight.log",maxBytes=1048576,backupCount=3,encoding="utf8")
+                    self.journal=RotatingFileHandler(path/"Testo Highlight.log",maxBytes=1048576,backupCount=3,encoding="utf8")
                     self.journal.setFormatter(logging.Formatter("%(asctime)s  %(message)s"))
-                self.journal.emit(logging.LogRecord("Midnight",20,"",0,translate(msg,self.library.lang),(),None))
+                self.journal.emit(logging.LogRecord("Testo Highlight",20,"",0,translate(msg,self.library.lang),(),None))
             except OSError:
                 self.log_error=True
                 self.note("Не удалось открыть журнал")
@@ -433,7 +496,7 @@ class App:
             self.rules=Rules(cfg["rows"],cfg["controls"])
             if not self.source.highlight or not isinstance(self.source.highlight.feedback,dict):
                 self.rules=None
-                self.note("Нужен Testo Highlight 2.8 · /reload и подключись заново")
+                self.note("Нужен Testo Highlight 3.0 · /reload и подключись заново")
                 return
         except ValueError as exc:
             self.note(str(exc))
@@ -505,6 +568,14 @@ class App:
             self.journal.close()
         self.root.destroy()
 
+    def poll_ms(self):
+        if self.rules and not self.dry:
+            now=time.monotonic()
+            for deadline in (self.rules.next,self.rules.next_dps):
+                if deadline>now:
+                    return min(40,math.ceil((deadline-now)*1000))
+        return 40
+
     def tick(self):
         try:
             if not self.results.empty():
@@ -537,7 +608,7 @@ class App:
             self.info.set(str(exc))
             self.note(str(exc))
         finally:
-            self.root.after(40, self.tick)
+            self.root.after(self.poll_ms(), self.tick)
 
     def update_hp(self):
         hp = self.source.sample(self.game)
@@ -576,13 +647,12 @@ class App:
             return
         mode = "ТЕСТ без нажатий" if self.dry else "ВВОД включён"
         now=time.monotonic()
-        # Never reuse stale state for input. Warn only on a sustained outage
-        # in the foreground, not when a read overlaps the addon's next frame.
         connected=signal and isinstance(signal.feedback,dict)
         if connected:
             self.offline_since=None
             self.rules.resources=signal.resources
             self.rules.complete,self.rules.stagger=signal.complete,signal.stagger
+            self.rules.names_complete=getattr(signal,"names_complete",None)
             self.rules.observe(now,signal.feedback,cast,self.note)
         if not self.game.focused():
             self.offline_since=None
@@ -622,11 +692,17 @@ class App:
             return
         kind,choice=decision
         rejection="модификатор или клавиша уже нажаты"
+        stopped=False
+
+        def active():
+            nonlocal stopped
+            stopped=keys.is_key_down(keys.STOP_VK)
+            return not stopped and self.game.focused()
 
         def ready():
             nonlocal rejection
             rejection="фокус потерян или End"
-            if not self.game.focused() or keys.is_key_down(keys.STOP_VK):
+            if not active():
                 return False
             rejection="HP изменилось или недоступно"
             latest=self.source.sample(self.game)
@@ -639,9 +715,10 @@ class App:
             updated=signal.cast if signal and isinstance(signal.cast,tuple) else (0,0)
             if not isinstance(signal.feedback,dict):
                 return False
-            self.rules.observed=signal.feedback
             self.rules.resources=signal.resources
             self.rules.complete,self.rules.stagger=signal.complete,signal.stagger
+            self.rules.names_complete=getattr(signal,"names_complete",None)
+            self.rules.observe(time.monotonic(),signal.feedback,updated,self.note)
             if kind in ("kick","stun"):
                 rejection="каст изменился"
                 if updated!=cast or not isinstance(signal.feedback,dict):
@@ -651,9 +728,14 @@ class App:
                 rejection=next((msg for msg in self.rules.skips.values() if choice in msg.split()),"приоритет изменился")
                 return False
             rejection="фокус потерян или End"
-            return self.game.focused()
+            return active()
 
-        if self.dry or keys.send_binding(choice,ready):
+        sent=self.dry or keys.send_binding(choice,ready,active=active)
+        if stopped:
+            self.stop()
+            self.note("Стоп по End")
+            return
+        if sent:
             self.rules.sent(kind,choice,cast,now,simulate=self.dry)
             for index,row in zip(self.rules.row_numbers,self.rules.rows):
                 if row[0]==choice:
