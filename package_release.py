@@ -136,9 +136,11 @@ def package():
         verify(archive)
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        archive.replace(filename)
+        # Check the alias against *previous* verified archives before replacing
+        # a same-version local candidate. Otherwise its known hash is lost.
         if not refresh_latest(DIST, binary, Path(stage)):
             print(f"Unrecognized {DIST / EXE} was left untouched; use {binary}.")
+        archive.replace(filename)
     (DIST / (NAME + ".sha256")).write_text(f"{digest}  {NAME}\n", encoding="ascii", newline="\n")
     print(NAME, digest)
 

@@ -24,10 +24,22 @@ def upgrade(cfg):
     return out
 
 
+def _replace_bytes(path,data):
+    """Replace one file atomically and remove only this operation's temporary file."""
+    from tempfile import NamedTemporaryFile
+    tmp=None
+    try:
+        with NamedTemporaryFile(dir=path.parent,prefix="."+path.name+".",suffix=".tmp",delete=False) as f:
+            tmp=Path(f.name)
+            f.write(data)
+        os.replace(tmp,path)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
 def write_json(path,data):
-    tmp=path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf8")
-    os.replace(tmp,path)
+    _replace_bytes(path,json.dumps(data,ensure_ascii=False,indent=2).encode("utf8"))
 
 
 def read_json(path):
@@ -179,15 +191,28 @@ class Library:
         name=next((key for key in self.names if key.casefold()==name.casefold()),name)
         if name=="Default":
             raise ValueError("Default · Сохранить как…")
+        path=self.file(name)
+        try:
+            before=path.read_bytes()
+        except FileNotFoundError:
+            before=None
         previous,current=self.names,self.current
         self.names={**self.names,name:cfg.copy()}
         self.current=name
+        changed=False
         try:
-            if name!="Default":
-                write_json(self.file(name),cfg)
+            write_json(path,cfg)
+            changed=True
             self.write()
         except (OSError,ValueError):
             self.names,self.current=previous,current
+            if changed:
+                # The selection is stored separately in Default.json. If updating
+                # it fails, don't silently leave the edited profile on disk.
+                if before is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _replace_bytes(path,before)
             raise
 
 

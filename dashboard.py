@@ -1,6 +1,7 @@
 """Portable Tk dashboard. Widget state lives in the controller across redraws."""
 import tkinter as tk
 import os
+from pathlib import Path
 from tkinter import ttk
 from types import SimpleNamespace
 from messages import translate
@@ -75,6 +76,91 @@ class Meter(tk.Canvas):
 
 
 class Dashboard:
+    def choose_client(self):
+        from tkinter import filedialog, messagebox
+        from addon_install import InstallerError, install_for_client, save_client_choice
+        t, root = self.a.t, self.a.root
+        options={}
+        if self.a.client_exe:
+            options["initialfile"]=Path(self.a.client_exe).name
+            options["initialdir"]=str(Path(self.a.client_exe).parent)
+        exe=filedialog.askopenfilename(parent=root,**options,title=t("Выберите EXE клиента WoW (не лаунчер)",
+            "Select the WoW game executable (not the launcher)"),filetypes=[("World of Warcraft","*.exe")])
+        if not exe:
+            return
+        try:
+            result=install_for_client(exe)
+        except InstallerError as exc:
+            reasons={
+                "not_wow":t("Это не клиент WoW. Выберите EXE самой игры, не лаунчер.",
+                            "Not a WoW client. Select the actual game executable, not the launcher."),
+                "unsupported_client":t("Этот выпуск аддона предназначен для клиента 12.0.7.",
+                                       "This AddOn release supports game version 12.0.7."),
+                "redirected_path":t("Путь содержит ссылку. Укажите реальную папку игры.",
+                                    "The path contains a link. Select the real game directory."),
+                "custom_addon":t("В папке TestoHighlight нестандартные файлы. Они не изменены. Переместите свою копию в безопасное место и повторите.",
+                                 "The existing TestoHighlight is not a stock release. Nothing was overwritten. Back up your copy outside AddOns and retry."),
+                "changed_during_install":t("Файлы изменились во время установки. Повторите после завершения обновления игры.",
+                                           "Files changed during installation. Wait for other updates to finish and retry.")}
+            error=reasons.get(str(exc),str(exc))
+        except OSError as exc:
+            code=getattr(exc,"winerror",None) or exc.errno or "?"
+            error=t("Не удалось записать аддон. Проверьте права на папку игры.",
+                    "Could not write the AddOn. Check the game folder permissions.")+f" ({code})"
+        except ValueError:
+            error=t("Повреждён комплект аддона. Загрузите выпуск повторно.",
+                    "Invalid bundled AddOn. Download the release again.")
+        else:
+            self.a.client_exe=str(Path(exe))
+            self.a.client_state=result.state
+            self.refresh_client()
+            try:
+                save_client_choice(self.a.data_home,self.a.client_exe)
+            except (OSError,ValueError):
+                self.a.note(t("Путь к клиенту запомнен только на этот сеанс.",
+                              "The client path could only be saved for this session."))
+            self.a.note(self.client_status.get()+" · "+str(result.path))
+            if result.state!="current":
+                self.a.note(t("Перезапустите клиент и введите /thp для проверки аддона.",
+                              "Restart the client and type /thp to check the AddOn."))
+            return
+        self.a.note(t("Аддон: ","AddOn: ")+error)
+        messagebox.showerror("Testo Highlight",error,parent=root)
+
+    def refresh_client(self):
+        a,t=self.a,self.a.t
+        self.client_path.set(a.client_exe or t("Клиент не выбран","No client selected"))
+        self.client_status.set({
+            "none":"",
+            "saved":t("Последний выбор","Last selection"),
+            "installed":t("Аддон установлен","AddOn installed"),
+            "updated":t("Аддон обновлён","AddOn updated"),
+            "current":t("Аддон актуален","AddOn up to date"),
+        }[a.client_state])
+
+    def client_row(self,panel):
+        from addon_install import load_client_choice
+        a,t,p=self.a,self.a.t,self.p
+        if not hasattr(a,"client_exe"):
+            a.client_exe=load_client_choice(a.data_home)
+            a.client_state="saved" if a.client_exe else "none"
+        row=self.line(panel)
+        row.pack_configure(pady=(6,0))
+        self.label(row,t("Клиент WoW","WoW client"),p.dim,9,True).pack(side="left",padx=(0,8))
+        self.client_path=tk.StringVar(a.root)
+        self.client_status=tk.StringVar(a.root)
+        self.install_button=self.btn(row,t("Выбрать WoW.exe","Choose WoW.exe"),self.choose_client,
+            t("Выбрать игру и установить её аддон. Клиент общий для всех профилей на этом ПК.",
+              "Select the game and install its AddOn. The choice is shared by all profiles on this PC."),small=True)
+        self.install_button.pack(side="right")
+        a.fields.append(self.install_button)
+        self.label(row,self.client_status,p.accent,9).pack(side="right",padx=7)
+        self.client_path_entry=field=tk.Entry(row,textvariable=self.client_path,state="readonly",width=15,
+            readonlybackground=p.card,fg=p.ink,relief="flat",bd=0,highlightthickness=0,font=("Segoe UI",9))
+        field.pack(side="left",fill="x",expand=True)
+        Tip(field,lambda:a.client_exe or t("Выберите игровой EXE, не лаунчер.","Select the game executable, not the launcher."))
+        self.refresh_client()
+
     def __init__(self,a):
         self.a=a
         root=a.root
@@ -89,7 +175,8 @@ class Dashboard:
         a.fields=[]
         self.indicators=[]
         self.header()
-        row=self.panel()
+        self.profile_panel=profile_panel=self.panel()
+        row=self.line(profile_panel)
         self.label(row,t("Профиль","Profile"),bold=True).pack(side="left",padx=(0,10))
         style=ttk.Style(root)
         style.theme_use("clam")
@@ -110,6 +197,8 @@ class Dashboard:
             w=self.btn(row,text,fn,tip)
             w.pack(side="left",padx=(8,0))
             a.fields.append(w)
+        if not a.offline:
+            self.client_row(profile_panel)
         panel=self.panel()
         row=self.line(panel)
         self.label(row,t("ЗДОРОВЬЕ","HEALTH"),p.accent,9,True).pack(side="left")
@@ -182,22 +271,6 @@ class Dashboard:
             except OSError:
                 a.note("Не удалось открыть журнал")
         self.btn(head,t("Папка журнала","Open logs"),open_logs,t("Открыть папку журнала текущего профиля.","Open the current data folder’s logs."),small=True).pack(side="right")
-        if not a.offline:
-            def unpack_addon():
-                from tkinter import filedialog
-                from delivery import export_addon
-                folder=filedialog.askdirectory(parent=root, mustexist=True, title=t("Куда распаковать папку TestoHighlight?", "Where should the TestoHighlight folder be extracted?"))
-                if not folder:
-                    return
-                try:
-                    target=export_addon(folder)
-                except FileExistsError:
-                    messagebox.showwarning("Testo Highlight",t("Существующий аддон не изменён. Выбери пустую папку.","Existing AddOn left untouched. Choose an empty folder."),parent=root)
-                except (OSError,ValueError):
-                    messagebox.showerror("Testo Highlight",t("Не удалось распаковать аддон. Проверь доступ к папке и целостность EXE.","Could not extract the AddOn. Check folder permissions and the release download."),parent=root)
-                else:
-                    messagebox.showinfo("Testo Highlight",t("Аддон готов:", "AddOn ready:")+"\n"+str(target),parent=root)
-            self.btn(head,t("Извлечь аддон","Extract AddOn"),unpack_addon,t("Сохранить штатную папку из EXE; установленные файлы не заменяются.","Save the bundled AddOn; existing files are not replaced."),small=True).pack(side="right",padx=6)
         a.log=tk.Listbox(panel,height=5,width=72,font=("Consolas",10),bg=p.card,fg=p.ink,
                          relief="flat",highlightthickness=0,selectbackground=p.action,selectforeground=p.on,bd=0)
         a.log.pack(fill="x",pady=(4,0))

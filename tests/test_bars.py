@@ -43,6 +43,18 @@ class BarTests(unittest.TestCase):
         self.lua.execute(Path("TestoHighlight/TestoHighlight.lua").read_text())
         self.g = self.lua.globals()
 
+    def test_status_uses_loaded_manifest_and_never_shows_negative_resource(self):
+        self.lua.execute("""
+            C_AddOns={GetAddOnMetadata=function(name,key)
+                if name=="TestoHighlight" and key=="Version" then return "9.9.9-test" end
+            end}
+            rows={}; function print(...) table.insert(rows,{...}) end
+            TestoHighlightPacket[108]=0; TestoHighlightPacket[109]=1
+            SlashCmdList.TESTOHIGHLIGHT("")
+        """)
+        self.assertIn("9.9.9-test",self.g.rows[1][1])
+        self.assertEqual((self.g.rows[2][2],self.g.rows[2][4]),("unavailable",0))
+
     def packet(self):
         self.g.update()
         data = b"".join(struct.pack("<d8x",self.g.TestoHighlightPacket[i]) for i in range(1,11))

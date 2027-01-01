@@ -72,6 +72,10 @@ def run(args=None):
         if len(args) == 2 and args[0] == "--export-addon":
             export_addon(args[1])
             return 0
+        if len(args) == 2 and args[0] == "--install-addon":
+            from addon_install import install_for_client
+            install_for_client(args[1])
+            return 0
         if args:
             return 2
         import tkinter as tk

@@ -265,7 +265,9 @@ local function resources()
 end
 
 local watched={}
-for _,id in ipairs(TestoHighlightBuffIDs or {}) do
+-- A preserved user Buffs.lua may contain a legacy scalar instead of a list.
+local configuredBuffIDs = type(TestoHighlightBuffIDs)=="table" and TestoHighlightBuffIDs or {}
+for _,id in ipairs(configuredBuffIDs) do
     if type(id)=="number" and id>0 and id<=2147483647 and id==math.floor(id) then
         watched[id]=true
     end
@@ -424,7 +426,9 @@ SlashCmdList.TESTOHIGHLIGHT=function(msg)
         watched[id]=true
         print("Watching buff",id,"until reload")
     end
-    print("Testo Highlight 3.0.4 | tick",packet[4],"slot",packet[6],"spell",packet[8])
+    local metadata=(C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    local version=query(metadata,"TestoHighlight","Version")
+    print("Testo Highlight "..(type(version)=="string" and version or "?").." | tick",packet[4],"slot",packet[6],"spell",packet[8])
     if lastIssue then print("Last DPS issue:",lastIssue) end
     local buffs={}
     for i=110,173 do
@@ -434,7 +438,10 @@ SlashCmdList.TESTOHIGHLIGHT=function(msg)
             buffs[#buffs+1]=(name or "?").." ("..id..")"
         end
     end
-    print("Mana %",packet[108]-1,"Holy Power",packet[109]-1,"(-1 = unknown)")
+    local function displayedResource(value)
+        return value > 0 and (value-1) or "unavailable"
+    end
+    print("Mana %",displayedResource(packet[108]),"Holy Power",displayedResource(packet[109]))
     print("Buffs",table.concat(buffs,", "))
     local labels={}
     for _,name in pairs(visibleNames) do labels[#labels+1]=name end

@@ -4,7 +4,7 @@ import os
 import sys
 import tempfile
 
-VERSION = "3.0.5"
+VERSION = "3.0.6"
 ADDON = "TestoHighlight"
 SOURCE = Path(__file__).resolve().parent
 CLEAN_BUFFS = b"TestoHighlightBuffIDs = {}\n"
