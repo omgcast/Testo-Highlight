@@ -1,25 +1,63 @@
 # Testo Highlight
 
-[Download for Windows x64 / Скачать для Windows x64](https://github.com/omgcast/Testo-Highlight/releases/download/v3.0.6/Testo-Highlight-3.0.6-Win64.zip) · [All releases](https://github.com/omgcast/Testo-Highlight/releases) · [RU](#ru)
+[Download ZIP / Скачать ZIP](https://github.com/omgcast/Testo-Highlight/releases/download/v3.0.6/Testo-Highlight-3.0.6-Win64.zip) · [EN](#en) · [RU](#ru) · [Releases](https://github.com/omgcast/Testo-Highlight/releases)
 
-HP monitoring and hotkey automation for Firestorm 12.0.7. Supported game executables: `WoW.exe` / `WoW 12.0.7 - Firestorm.exe`. Automation may result in an account ban.
+Windows x64 · Firestorm 12.0.7 · `WoW.exe` / `WoW 12.0.7 - Firestorm.exe`
 
 ## EN
 
-1. Send **Testo-Highlight-3.0.6-Win64.zip**. Extract the whole archive before opening the EXE. No Python, Lua installation or administrator rights are required to run the desktop app. This is an x64 Windows build, not a 32-bit Windows build.
-2. Under **Profile**, use the **WoW client** row and click **Choose WoW.exe**, then select the actual 12.0.7 game executable, not its launcher. This works with the Firestorm filename. The app creates `Interface\AddOns` beside that EXE when needed, installs its bundled AddOn, or updates a recognized stock copy. It keeps `Buffs.lua`, other AddOns and your settings; it refuses to replace unrecognized custom files. Restart the client, enable Testo Highlight in the AddOns list and enter `/thp` on your character to confirm loading. The row shows your selected client path and install status. The path stays on this PC; changing profiles does not change clients. Activity records results and errors.
-3. At full health, enter your exact maximum HP and click **Connect**. Add rules to your own named profile; the factory Default has no rules. Check readings in **Dry run** first. Do not distribute your profiles, settings or logs with the release.
-4. **No window, or settings not retained?** Run `Diagnostics.cmd` from the extracted ZIP. It prints the exit code and, when the EXE starts, the location of a JSON report under the current user's temp folder. It checks the UI, native imports, local storage and bundled AddOn without connecting to a game, sending keys or uploading anything. If Windows cannot start the EXE, the script says that no report was produced. Verify the download against the release's SHA-256 file; do not turn off Windows security to run it.
-5. **Window opens but the game has no data?** Check AddOn placement and `/thp`. Diagnostics does not check the game connection. New installations keep settings/logs in `%LOCALAPPDATA%\Testo Highlight`. Existing writable installations with local profiles continue using their adjacent folder; otherwise it is left untouched. Back up and copy your own profiles if migrating.
+Monitors HP and sends keys for defenses, interrupts and assisted combat. Automation can lead to an account ban.
 
-Developer build: create a Windows x64 Python 3.14 `venv`, install `requirements-dev.txt`, then run `build.cmd`. It runs unit tests, builds the EXE, then tests both the extracted ZIP and a standalone EXE using a temporary user directory, unrelated working directory and Windows-only PATH. Lua bindings are needed for development tests, not for the packaged app. Send `dist/Testo-Highlight-3.0.6-Win64.zip`; the versioned EXE is `dist/3.0.6/Testo Highlight.exe`. A recognized older build at `dist/Testo Highlight.exe` is refreshed only after verification; unknown files are not overwritten.
+1. Extract the entire ZIP and run `Testo Highlight.exe`. Under **Profile → WoW client**, click **Choose WoW.exe** and select the game executable. The app installs the bundled addon automatically.
+2. Restart WoW, enable Testo Highlight and type `/thp` in game. Check that it reports 3.0.6.
+3. Enable Assisted Highlight and **DPS**. Put abilities on a visible standard action bar. Bind the buttons directly to letters, digits, F1–F12, `-` or `=` without modifiers.
+4. At full health, enter your exact maximum HP and click **Connect**. Use **Dry run** first. Focus WoW, close chat, target a training dummy and start combat manually. Check the log before enabling input. Save defense and control rules in a named profile.
+
+### No DPS or Hidden bar
+
+A visible icon can have a key assigned to a different button. In chat, check keys 2–4 with the command below. No extra addon is required.
+
+```lua
+/run for i=2,4 do print(i,GetBindingAction(tostring(i),true)) end
+```
+
+- For slots 2–4 on the main bar, expect `ACTIONBUTTON2`, `ACTIONBUTTON3`, `ACTIONBUTTON4`.
+- `CLICK BT4Button2:Keybind` points to Bartender4. Save your bindings, disable Bartender4 for a test, reload the UI and rebind the affected keys to the standard buttons in WoW. Run the check again.
+- If the bindings match, check the active bar page and compare the spell ID in `/thp` with the spell on that button. A hidden copy does not mean you need to enable bar 8. Test with the spell directly from the spellbook.
+
+**No window?** Run `Diagnostics.cmd` from the extracted folder. It reports an exit code and, if available, the path to an offline JSON report. For in-game issues use `/thp` and the app log.
 
 ## RU
 
-Это помощник для отслеживания HP и автоматических нажатий для Firestorm 12.0.7. За автоматизацию могут заблокировать аккаунт.
+Следит за HP и нажимает клавиши защиты, прерываний и подсвеченных способностей. За автоматизацию могут заблокировать аккаунт.
 
-1. Передавай **Testo-Highlight-3.0.6-Win64.zip**, а не старый архив одного аддона. Распакуй ZIP целиком и только потом запускай EXE. Нужна 64-битная Windows; устанавливать Python, Lua или запускать приложение от администратора не требуется.
-2. Под выбором **Профиля**, в строке **Клиент WoW**, нажмите **Выбрать WoW.exe** и укажите сам игровой EXE версии 12.0.7, а не лаунчер. Подходит имя файла Firestorm. Программа при необходимости создаст `Interface\AddOns` рядом с EXE и установит встроенный аддон либо обновит его штатную версию. Другие аддоны, ваш `Buffs.lua` и настройки сохраняются; неизвестные правки не перезаписываются. Перезапустите клиент, включите Testo Highlight в списке модификаций и проверьте загрузку командой `/thp` на персонаже. Путь к клиенту и состояние аддона видны в этой же строке. Выбор сохраняется на этом ПК для всех профилей. В журнале остаются только результаты и ошибки.
-3. На полном здоровье введи точный максимум HP и нажми **Подключить**. Создай свой профиль с правилами: в заводском Default их нет. Сначала проверь показания в **Тест без нажатий**. Чужие профили и журналы в поставку не входят.
-4. **Нет окна или не сохраняются настройки?** Запусти `Diagnostics.cmd` из распакованного ZIP. Он покажет код выхода и путь к JSON в твоей временной папке, если EXE запустился. Проверяются окно, встроенный аддон и доступ к папке настроек. Подключения к игре, нажатий и отправки данных нет. Если Windows не смогла запустить EXE, отчёта не будет. Сверь SHA-256 архива с файлом в релизе; не отключай защиту Windows.
-5. **Окно есть, но нет данных из игры?** Проверь расположение аддона и команду `/thp`. Офлайн-диагностика не подтверждает подключение к игре. Новые установки хранят настройки и журналы в `%LOCALAPPDATA%\Testo Highlight`. Старый доступный на запись каталог с профилями подхватывается рядом с EXE; недоступный не изменяется. При переносе сохрани резервную копию своих профилей.
+1. Распакуйте весь ZIP и запустите `Testo Highlight.exe`. Под профилем в строке **Клиент WoW** нажмите **Выбрать WoW.exe** и укажите игровой EXE. Программа сама установит аддон.
+2. Перезапустите WoW, включите Testo Highlight и введите в игре `/thp`. Проверьте версию 3.0.6.
+3. Включите подсветку рекомендуемых способностей в игре и **DPS** в программе. Поместите способности на видимую стандартную панель. Назначьте кнопкам буквы, цифры, F1–F12, `-` или `=` без модификаторов.
+4. При полном здоровье введите точный максимум HP и нажмите **Подключить**. Запустите **Тест без нажатий**. Вернитесь в игру, закройте чат, выберите манекен и начните бой вручную. Проверьте журнал перед включением ввода. Правила защиты и контроля сохраните в отдельном профиле.
+
+### Нет атак или «Панель скрыта»
+
+Даже если значок виден, клавиша может быть назначена другой кнопке. Для проверки клавиш 2–4 вставьте команду в чат. Дополнительный аддон не нужен.
+
+```lua
+/run for i=2,4 do print(i,GetBindingAction(tostring(i),true)) end
+```
+
+- Для кнопок 2–4 основной панели ожидаются `ACTIONBUTTON2`, `ACTIONBUTTON3`, `ACTIONBUTTON4`.
+- `CLICK BT4Button2:Keybind` указывает на Bartender4. Сохраните привязки, временно отключите Bartender4, выполните `/reload` и заново назначьте проблемные клавиши стандартным кнопкам в настройках WoW. Повторите проверку.
+- Если привязки совпадают, проверьте текущую страницу панели и ID способности из `/thp`. Аддон мог найти скрытую копию. Включать панель 8 наугад не нужно. Для проверки перетащите саму способность из книги заклинаний на нужную кнопку.
+
+**Окно не открывается?** Запустите `Diagnostics.cmd` из распакованной папки. Он покажет код выхода и путь к файлу JSON, если отчёт создан. Для проверки связи с игрой используйте `/thp` и журнал программы.
+
+### Files / Файлы
+
+New profiles and logs / Новые профили и журналы — `%LOCALAPPDATA%\Testo Highlight`. Existing writable local profiles stay beside the EXE. Старые локальные профили остаются рядом с EXE, если папка доступна для записи.
+
+Build / Сборка — Windows x64, Python 3.14
+
+```bat
+py -3.14 -m venv venv
+venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+build.cmd
+```

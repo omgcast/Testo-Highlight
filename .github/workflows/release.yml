@@ -9,7 +9,38 @@ permissions:
   contents: read
 
 jobs:
+  check_release:
+    runs-on: ubuntu-latest
+    outputs:
+      exists: ${{ steps.lookup.outputs.exists }}
+    steps:
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v3.0.6 --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  update_notes:
+    needs: check_release
+    if: github.ref == 'refs/heads/main' && needs.check_release.outputs.exists == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit v3.0.6 --notes-file .github/releases/v3.0.6.md
+
   build:
+    needs: check_release
+    if: needs.check_release.outputs.exists == 'false'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
