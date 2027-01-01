@@ -277,7 +277,7 @@ class Rules:
 
 class App:
     offline=False
-    def __init__(self, root):
+    def __init__(self, root, *, data_home=None, poll=True):
         if not self.offline and keys is None:
             raise RuntimeError("Missing game modules")
         self.root = root
@@ -294,7 +294,8 @@ class App:
         self.journal=None
         self.reasons={}
         self.log_error=False
-        self.library=Library(HOME)
+        self.data_home=Path(data_home) if data_home is not None else HOME
+        self.library=Library(self.data_home)
         self.profile=tk.StringVar(root,value=self.library.current)
         self.maximum=tk.StringVar(root)
         self.dps=tk.BooleanVar(root)
@@ -315,7 +316,8 @@ class App:
         if warning or self.library.error:
             self.note(warning or "Проверь папку profiles")
         root.protocol("WM_DELETE_WINDOW",self.close)
-        self.tick()
+        if poll:
+            self.tick()
 
     def t(self,ru,en):
         return en if self.library.lang=="en" else ru
@@ -458,7 +460,7 @@ class App:
         if not self.log_error:
             try:
                 if self.journal is None:
-                    path=HOME/"logs"
+                    path=self.data_home/"logs"
                     path.mkdir(exist_ok=True)
                     self.journal=RotatingFileHandler(path/"Testo Highlight.log",maxBytes=1048576,backupCount=3,encoding="utf8")
                     self.journal.setFormatter(logging.Formatter("%(asctime)s  %(message)s"))
@@ -767,12 +769,5 @@ class App:
 
 
 if __name__ == "__main__":
-    root=tk.Tk()
-    app=App(root)
-    if "--smoke" in sys.argv:
-        root.withdraw()
-        root.update_idletasks()
-        assert app.view
-        app.close()
-    else:
-        root.mainloop()
+    from launcher import run
+    raise SystemExit(run())

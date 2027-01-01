@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 *.spec
+!Testo Highlight.spec
 *.exe
 *.zip
 *.log

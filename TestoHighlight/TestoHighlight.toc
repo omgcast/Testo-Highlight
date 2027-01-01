@@ -1,6 +1,6 @@
 ## Interface: 120007
 ## Title: Testo Highlight
 ## Notes: Reports the visible assisted action on standard bars. /thp for status.
-## Version: 3.0.4
+## Version: 3.0.5
 Buffs.lua
 TestoHighlight.lua

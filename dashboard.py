@@ -176,13 +176,28 @@ class Dashboard:
         head=self.line(panel)
         self.label(head,t("ЖУРНАЛ","ACTIVITY"),p.dim,9,True).pack(side="left")
         def open_logs():
-            from main import HOME
             try:
-                (HOME/"logs").mkdir(exist_ok=True)
-                os.startfile(HOME/"logs")
+                (a.data_home/"logs").mkdir(exist_ok=True)
+                os.startfile(a.data_home/"logs")
             except OSError:
                 a.note("Не удалось открыть журнал")
-        self.btn(head,t("Папка журнала","Open logs"),open_logs,t("Журнал сохраняется в logs рядом с программой.","Logs are saved next to the app."),small=True).pack(side="right")
+        self.btn(head,t("Папка журнала","Open logs"),open_logs,t("Открыть папку журнала текущего профиля.","Open the current data folder’s logs."),small=True).pack(side="right")
+        if not a.offline:
+            def unpack_addon():
+                from tkinter import filedialog
+                from delivery import export_addon
+                folder=filedialog.askdirectory(parent=root, mustexist=True, title=t("Куда распаковать папку TestoHighlight?", "Where should the TestoHighlight folder be extracted?"))
+                if not folder:
+                    return
+                try:
+                    target=export_addon(folder)
+                except FileExistsError:
+                    messagebox.showwarning("Testo Highlight",t("Существующий аддон не изменён. Выбери пустую папку.","Existing AddOn left untouched. Choose an empty folder."),parent=root)
+                except (OSError,ValueError):
+                    messagebox.showerror("Testo Highlight",t("Не удалось распаковать аддон. Проверь доступ к папке и целостность EXE.","Could not extract the AddOn. Check folder permissions and the release download."),parent=root)
+                else:
+                    messagebox.showinfo("Testo Highlight",t("Аддон готов:", "AddOn ready:")+"\n"+str(target),parent=root)
+            self.btn(head,t("Извлечь аддон","Extract AddOn"),unpack_addon,t("Сохранить штатную папку из EXE; установленные файлы не заменяются.","Save the bundled AddOn; existing files are not replaced."),small=True).pack(side="right",padx=6)
         a.log=tk.Listbox(panel,height=5,width=72,font=("Consolas",10),bg=p.card,fg=p.ink,
                          relief="flat",highlightthickness=0,selectbackground=p.action,selectforeground=p.on,bd=0)
         a.log.pack(fill="x",pady=(4,0))
