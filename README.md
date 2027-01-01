@@ -6,7 +6,7 @@ Windows x64 · Firestorm 12.0.7 · `WoW.exe` / `WoW 12.0.7 - Firestorm.exe`
 
 ## EN
 
-Monitors HP and sends keys for defenses, interrupts and assisted combat. Automation can lead to an account ban.
+Monitors HP and sends keys for defenses, interrupts and assisted combat. 
 
 1. Extract the entire ZIP and run `Testo Highlight.exe`. Under **Profile → WoW client**, click **Choose WoW.exe** and select the game executable. The app installs the bundled addon automatically.
 2. Restart WoW, enable Testo Highlight and type `/thp` in game. Check that it reports 3.0.6.
