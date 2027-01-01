@@ -18,6 +18,8 @@ class DashboardTests(unittest.TestCase):
         self.enterContext(patch("keys.send_binding",side_effect=AssertionError))
         self.root=main.tk.Tk()
         self.root.withdraw()
+        # Pin logical (96-DPI) geometry so runner display scaling cannot change row counts.
+        self.root.tk.call("tk","scaling",96/72)
         self.app=main.App(self.root)
         self.addCleanup(self.app.close)
         self.assertEqual(self.app.snapshot(),main.DEFAULT)
@@ -100,7 +102,8 @@ class DashboardTests(unittest.TestCase):
         a.stop()
         self.assertEqual(a.view.cells[0][0]["state"],"normal")
 
-    def test_control_add_remove(self):
+    @patch.object(main.tk.Tk,"winfo_screenheight",return_value=1080)
+    def test_control_add_remove(self,_screen_height):
         a=self.app
         for name in ("kick","stun"):
             for _ in range(3):
@@ -117,13 +120,56 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(a.controls["kick"][1][0].get(),"F6")
         self.assertEqual(len(a.controls["stun"][0]),1)
 
-    def test_four_stuns_fit(self):
+    @patch.object(main.tk.Tk,"winfo_screenheight",return_value=1080)
+    def test_four_stuns_fit(self,_screen_height):
         a=self.app
         for i in range(3):
             a.view.edit_control("stun")
         self.root.update_idletasks()
         self.assertEqual(a.view.lists["stun"].yview(),(0.,1.))
         self.assertLess(self.root.winfo_reqheight(),self.root.winfo_screenheight())
+
+    @patch.object(main.tk.Tk,"winfo_screenheight",return_value=768)
+    @patch.object(main.tk.Tk,"winfo_screenwidth",return_value=1024)
+    def test_four_stuns_scroll_on_small_screen(self,_screen_width,_screen_height):
+        a=self.app
+        for _ in range(3):
+            a.view.edit_control("stun")
+        self.root.update_idletasks()
+        canvas=a.view.lists["stun"]
+        # A shorter viewport can show only a pair of controls at once.
+        # Verify the other pair is reachable, not hidden outside the window.
+        self.assertLess(self.root.winfo_reqheight(),768)
+        self.assertLess(self.root.winfo_reqwidth(),1024)
+        self.assertEqual(a.view.bars["stun"].winfo_manager(),"pack")
+        combos={}
+        for item in canvas.find_all():
+            if canvas.type(item)=="window":
+                widget=canvas.nametowidget(canvas.itemcget(item,"window"))
+                if isinstance(widget,main.dashboard.ttk.Combobox):
+                    combos[item]=widget
+        self.assertEqual(len(combos),4)
+
+        def visible_controls():
+            low,high=canvas.canvasy(0),canvas.canvasy(float(canvas["height"]))
+            return {item for item in combos if low<=canvas.bbox(item)[1]
+                    and canvas.bbox(item)[3]<=high}
+
+        canvas.yview_moveto(0)
+        self.root.update_idletasks()
+        first=visible_controls()
+        self.assertEqual(canvas.yview()[0],0.)
+        self.assertEqual(len(first),2)
+        canvas.yview_moveto(1)
+        self.root.update_idletasks()
+        last=visible_controls()
+        self.assertEqual(canvas.yview()[1],1.)
+        self.assertEqual(len(last),2)
+        self.assertEqual(first|last,set(combos))
+        self.assertFalse(first&last)
+        canvas.yview_moveto(0)
+        self.root.update_idletasks()
+        self.assertEqual(visible_controls(),first)
 
     def test_save_as(self):
         a=self.app

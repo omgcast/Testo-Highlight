@@ -22,8 +22,20 @@ jobs:
           architecture: x64
       - run: python -m venv venv
       - run: .\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-      - run: .\build.cmd
-        shell: cmd
+      - name: Build and verify Windows distribution
+        shell: pwsh
+        run: |
+          $logPath = Join-Path $env:RUNNER_TEMP 'testo-release-build.log'
+          $PSNativeCommandUseErrorActionPreference = $false
+          .\build.cmd 2>&1 | Tee-Object -FilePath $logPath
+          $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) {
+            '### Windows release build failed' | Add-Content $env:GITHUB_STEP_SUMMARY
+            '~~~text' | Add-Content $env:GITHUB_STEP_SUMMARY
+            Get-Content $logPath -Tail 65 | Add-Content $env:GITHUB_STEP_SUMMARY
+            '~~~' | Add-Content $env:GITHUB_STEP_SUMMARY
+            exit $buildExit
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
