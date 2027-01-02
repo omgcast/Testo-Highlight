@@ -2,6 +2,7 @@
 import struct
 import time
 import ctypes as c
+from interrupts import CastTiming
 
 START = (72513941, 62948173, 35719247)
 END = 91372651
@@ -111,6 +112,57 @@ def find_packets(start, data):
             pos = data.find(marker,pos+1)
 
 
+# Optional append-only addon extension. The original packet and version words
+# stay unchanged for old clients. Accept the new data only as a complete tick.
+EXTENSION_MARKER = 96420117
+EXTENSION_OFFSET = 199
+EXTENSION_WORDS = 71
+DEBUFF_ID_BASE = 2**43
+DEBUFF_NAME_BASE = 2**45
+
+
+def decode_extension(data, fmt, stride, tick, cast, sampled_at):
+    if len(data) < (EXTENSION_WORDS - 1) * stride + 8:
+        return None
+    values = [struct.unpack_from(fmt, data, i*stride)[0] for i in range(EXTENSION_WORDS)]
+    if values[0] != EXTENSION_MARKER or values[-1] != tick:
+        return None
+    if not all(0 <= v < 2**46 and v == int(v) for v in values):
+        return None
+    _, age, remaining, latency, stop_sequence, flags, *tokens, _ = map(int, values)
+    if not (age <= 120001 and remaining <= 120001 and latency <= 60001
+            and stop_sequence <= 2**31-1 and flags <= 3):
+        return None
+    if any(token and not (
+        DEBUFF_ID_BASE < token < DEBUFF_ID_BASE + 2**31
+        or DEBUFF_NAME_BASE <= token < DEBUFF_NAME_BASE + 2**44
+    ) for token in tokens):
+        return None
+    timing = None
+    if cast[0] and age and remaining:
+        timing = CastTiming(cast[0], cast[1], (age-1)/1000, (remaining-1)/1000,
+                            sampled_at, (latency-1)/1000 if latency else None)
+    return timing, stop_sequence, bool(flags & 1), bool(flags & 2), frozenset(filter(None, tokens))
+
+
+def read_extension(game, signal, tick):
+    import firestorm as fs
+    width = (EXTENSION_WORDS - 1) * signal.stride + 8
+    buf = c.create_string_buffer(width)
+    n = fs.size()
+    # Legacy addons do not contain this segment; a failed read or absent
+    # marker is simply an unavailable capability, never inferred telemetry.
+    try:
+        ok = fs.read(game.handle, signal.address + EXTENSION_OFFSET * signal.stride,
+                     buf, width, c.byref(n))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not ok or n.value != width:
+        return None
+    return decode_extension(buf.raw, signal.fmt, signal.stride, tick,
+                            signal.cast, signal.updated)
+
+
 class Highlight:
     def __init__(self,address,fmt,stride,tick):
         self.address, self.fmt, self.stride = address,fmt,stride
@@ -123,6 +175,9 @@ class Highlight:
         self.status = "Жду аддон"
         self.spell = 0
         self.cast = (0,0)
+        self.cast_timing = None
+        self.stop_sequence = None
+        self.debuff_complete = self.debuff_names_complete = None
 
     def sample(self,game):
         import firestorm as fs
@@ -131,6 +186,9 @@ class Highlight:
         buf = c.create_string_buffer(173*self.stride+8)
         n = fs.size()
         self.cast = (0,0)
+        self.cast_timing = None
+        self.stop_sequence = None
+        self.debuff_complete = self.debuff_names_complete = None
         self.status = "Нет связи с аддоном"
         if not fs.read(game.handle,self.address,buf,len(buf),c.byref(n)) or n.value != len(buf):
             return
@@ -159,6 +217,11 @@ class Highlight:
                 return
         cast,state = divmod(state,16)
         self.cast = divmod(cast,4)
+        extension = read_extension(game, self, tick)
+        if extension is not None:
+            (self.cast_timing, self.stop_sequence, self.debuff_complete,
+             self.debuff_names_complete, harmful) = extension
+            self.resources = (*self.resources[:2], self.resources[2] | harmful)
         self.status = STATES[state]
         self.spell = spell
         if state in (4,5,8,9):

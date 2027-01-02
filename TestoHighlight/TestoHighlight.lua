@@ -84,26 +84,67 @@ local function recommend()
     return 4,0,1004,spell
 end
 
-local serial, active, locked, started = 0, false, nil, nil
+local serial, sequence, active, locked = 0, 0, false, nil
+local castAgeMS, castRemainingMS, currentName
+local castSerials, castKeys = {}, {}
 local function resetCast()
-    active,locked,started=false,nil,nil
+    active,locked,currentName=false,nil,nil
+    castAgeMS,castRemainingMS=nil,nil
 end
-local function beginCast()
-    serial=serial%1000000+1
-    active,locked,started=true,nil,GetTime and GetTime() or 0
+local function nextSerial()
+    sequence=sequence%1000000+1
+    return sequence
 end
 local function secret(v)
     return issecretvalue and issecretvalue(v)
 end
-local function probe()
-    local name,_,_,_,_,_,_,flag=UnitCastingInfo("target")
-    if not secret(name) and not name then
-        local channel,_,_,_,_,_,channelFlag=UnitChannelInfo("target")
-        name,flag=channel,channelFlag
+local function identifyCast(name,startMS,channel)
+    if not secret(startMS) and type(startMS)=="number" then
+        -- A public start timestamp and name identify a cast through a brief
+        -- observation gap. When the client hides target identity, two casts
+        -- with identical names/timestamps share a serial conservatively.
+        local key=(channel and "channel:" or "cast:")..tostring(startMS)..":"..name
+        serial=castSerials[key]
+        if not serial then
+            serial=nextSerial()
+            castSerials[key]=serial
+            castKeys[#castKeys+1]=key
+            if #castKeys>256 then castSerials[table.remove(castKeys,1)]=nil end
+        end
+    elseif not active or currentName~=name then
+        -- Diagnostic identity only. Without public timestamps the Python
+        -- controller never dispatches, even in immediate mode.
+        serial=nextSerial()
     end
-    if not secret(name) and not name then return false end
-    if not active then beginCast() end
-    if locked==nil and not secret(flag) and type(flag)=="boolean" then locked=flag end
+    currentName=name
+end
+local function probe()
+    castAgeMS,castRemainingMS=nil,nil
+    local name,_,_,startMS,endMS,_,_,flag=UnitCastingInfo("target")
+    local channel=false
+    if not secret(name) and not name then
+        local channelName,_,_,channelStart,channelEnd,_,channelFlag=UnitChannelInfo("target")
+        name,flag,startMS,endMS=channelName,channelFlag,channelStart,channelEnd
+        channel=true
+    end
+    -- Event notification or hidden name alone is not proof of a currently
+    -- visible target cast. Do not retain the last active state.
+    if secret(name) or type(name)~="string" or name=="" then return false end
+    if not secret(startMS) and not secret(endMS)
+            and type(startMS)=="number" and type(endMS)=="number" and GetTime then
+        local now=GetTime()*1000
+        local age,remaining=now-startMS,endMS-now
+        if age<0 or age>120000 or remaining<=0 or remaining>120000
+                or endMS-startMS>120000 then return false end
+        castAgeMS=math.floor(age)
+        castRemainingMS=math.floor(remaining)
+    end
+    identifyCast(name,startMS,channel)
+    active=true
+    -- Unknown interruptibility is represented as unknown, not as a
+    -- previous cast's cached public flag.
+    locked=nil
+    if not secret(flag) and type(flag)=="boolean" then locked=flag end
     return true
 end
 if CreateFrame then
@@ -114,24 +155,15 @@ if CreateFrame then
         "CHANNEL_STOP","EMPOWER_STOP","FAILED","INTERRUPTED","INTERRUPTIBLE","NOT_INTERRUPTIBLE"}) do
         listener:RegisterUnitEvent("UNIT_SPELLCAST_"..suffix,"target")
     end
-    listener:SetScript("OnEvent",function(_,event)
-        if event=="UNIT_SPELLCAST_INTERRUPTIBLE" or event=="UNIT_SPELLCAST_NOT_INTERRUPTIBLE" then
-            if not active then beginCast() end
-            locked=event=="UNIT_SPELLCAST_NOT_INTERRUPTIBLE"
-        elseif event:match("_START$") then
-            beginCast()
-            pcall(probe)
-        else
-            resetCast()
-            if event=="PLAYER_TARGET_CHANGED" then pcall(probe) end
-        end
+    listener:SetScript("OnEvent",function()
+        -- A fresh query on the next update is authoritative. Events alone
+        -- never create a cast or keep one active after the API goes quiet.
+        resetCast()
     end)
 end
 local function targetCast()
     local ok,seen=pcall(probe)
-    if not active then return 0 end
-    local age=(GetTime and GetTime() or 0)-started
-    if (ok and not seen and age>=0.12) or (not ok and age>8) or (not seen and not GetTime) then
+    if not ok or not seen then
         resetCast()
         return 0
     end
@@ -257,6 +289,9 @@ end
 packet[11]=290031
 for i=1,#buttons do packet[11+i]=0 end
 for i=108,199 do packet[i]=0 end
+-- Append-only, optional data; the original packet remains compatible.
+for i=200,270 do packet[i]=0 end
+local stopSequence=0
 local function resources()
     local mana,max=query(UnitPower,"player",0),query(UnitPowerMax,"player",0)
     local holy=query(UnitPower,"player",9)
@@ -370,6 +405,68 @@ local function helpful()
     end
     return finish(false,false)
 end
+local function harmful()
+    local api=C_UnitAuras
+    if not api or not api.GetAuraDataByIndex then return false,false,{} end
+    local idsComplete,namesComplete=true,true
+    local tokens,seen={},{}
+    local function add(token)
+        if seen[token] then return true end
+        if #tokens>=64 then return false end
+        seen[token]=true
+        tokens[#tokens+1]=token
+        return true
+    end
+    for i=1,128 do
+        local ok,aura=pcall(api.GetAuraDataByIndex,"player",i,"HARMFUL")
+        if not ok or secret(aura) then
+            idsComplete,namesComplete=false,false
+        elseif not aura then
+            return idsComplete,namesComplete,tokens
+        elseif type(aura)~="table" or public(aura.isHarmful)==false or public(aura.isHelpful)==true then
+            idsComplete,namesComplete=false,false
+        else
+            local id=public(aura.spellId)
+            if type(id)~="number" or id<=0 or id>2147483647 or id~=math.floor(id) then
+                id=nil
+                idsComplete=false
+            elseif not add(8796093022208+id) then
+                idsComplete=false
+            end
+            local name=public(aura.name)
+            if not name and id then name=query(C_Spell and C_Spell.GetSpellName,id) end
+            local token=nameToken(name)
+            if not token or not add(17592186044416+token) then namesComplete=false end
+        end
+    end
+    -- A non-terminating or truncated enumeration cannot prove absence.
+    return false,false,tokens
+end
+
+local function networkLatency()
+    if not GetNetStats then return 0 end
+    local ok,_,_,_,world=pcall(GetNetStats)
+    if not ok or secret(world) or type(world)~="number" or world<0 or world>60000 then return 0 end
+    return 1+math.floor(world)
+end
+
+local function publishExtension(tick,cast)
+    packet[270]=0
+    packet[200]=96420117
+    packet[201]=(cast~=0 and castAgeMS~=nil) and (castAgeMS+1) or 0
+    packet[202]=(cast~=0 and castRemainingMS~=nil) and (castRemainingMS+1) or 0
+    packet[203]=networkLatency()
+    packet[204]=stopSequence
+    packet[205]=0
+    for i=206,269 do packet[i]=0 end
+    local ok,idsComplete,namesComplete,tokens=pcall(harmful)
+    if ok then
+        packet[205]=(idsComplete and 1 or 0)+(namesComplete and 2 or 0)
+        for i,token in ipairs(tokens) do packet[205+i]=token end
+    end
+    packet[270]=tick
+end
+
 local function publishFeedback(tick)
     for i,entry in ipairs(buttons) do
         local ok,value=pcall(feedbackRow,entry)
@@ -402,9 +499,10 @@ end
 local function update()
     local ok,state,key=pcall(eligibility)
     local slot,spell
+    local cast=0
     if not ok then state,key=8,1015 end
     if not state then
-        local cast=targetCast()
+        cast=targetCast()
         ok,state,slot,key,spell=pcall(recommend)
         if not ok then state,slot,key,spell=9,0,0,0 end
         state=state+16*cast
@@ -415,12 +513,23 @@ local function update()
     packet[4]=n
     if key and key>=1001 and key<=1004 then pcall(diagnostic,n,key,slot,spell) end
     publishFeedback(n)
+    publishExtension(n,cast)
     packet[5],packet[6],packet[7],packet[8]=state,slot or 0,key or 0,spell or 0
     packet[9]=n
 end
 C_Timer.NewTicker(0.05,update)
 SLASH_TESTOHIGHLIGHT1="/thp"
+SLASH_TESTOHIGHLIGHTSTOP1="/thstop"
+local function requestStop()
+    stopSequence=stopSequence%2147483647+1
+    print("Testo Highlight: stop requested")
+end
+SlashCmdList.TESTOHIGHLIGHTSTOP=requestStop
 SlashCmdList.TESTOHIGHLIGHT=function(msg)
+    if type(msg)=="string" and msg:match("^%s*(.-)%s*$"):lower()=="stop" then
+        requestStop()
+        return
+    end
     local id=tonumber(msg or "")
     if id and id>=1 and id<=2147483647 and id==math.floor(id) then
         watched[id]=true

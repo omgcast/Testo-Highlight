@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from main import Rules
+from interrupts import CastTiming
 from profiles import Library,DEFAULT,write_json
 
 
@@ -12,6 +13,7 @@ class Combat(unittest.TestCase):
         self.r.observed={key:(1,0) for key in "96GF"}
 
     def act(self,t,hp=63500,cast=(0,0),suggestion="6"):
+        self.r.cast_timing=CastTiming(*cast,.2,2,t) if cast[0] else None
         d=self.r.decide(hp,63500,t,suggestion,cast)
         if d:
             self.r.sent(*d,cast,t,simulate=True)
@@ -106,8 +108,9 @@ class MultiControl(unittest.TestCase):
     def test_priority_per_cast(self):
         rule=Rules([],{"kick":[["G"],["H"]],"stun":[["F"],["X"]]})
         rule.observed={k:(1,0) for k in "GHFX"}
-        for n,kind,key in [(1,3,"G"),(2,1,"H"),(3,1,"F"),(4,2,"X"),(5,1,None),(17,1,"G")]:
+        for n,kind,key in [(1,1,"G"),(2,1,"H"),(3,3,"F"),(4,2,"X"),(5,1,None),(17,1,"G")]:
             if n==17: rule.observed["G"]=(1,0)
+            rule.cast_timing=CastTiming(n,kind,.2,2,n)
             choice=rule.decide(100,100,n,None,(n,kind))
             if key:
                 self.assertEqual(choice[1],key)
@@ -122,16 +125,17 @@ class FeedbackTests(unittest.TestCase):
         self.r=Rules([("Z",90,"","","")],{"kick":[["0"]],"stun":[["3"],["4"]]})
         self.messages=[]
     def step(self,t,serial,feedback=None):
-        cast=(serial,3 if serial else 0)
+        cast=(serial,1 if serial else 0)
+        self.r.cast_timing=CastTiming(*cast,.2,2,t) if serial else None
         self.r.observe(t,{"0":(1,0),"3":(1,0),"4":(1,0),**(feedback or {})},cast,self.messages.append)
         action=self.r.decide(117920,117920,t,None,cast)
         if action:
             self.r.sent(*action,cast,t)
             return action[1]
-    def test_missing_ack_then_retry_once(self):
+    def test_missing_ack_never_retries_same_cast(self):
         self.assertEqual(self.step(0,1),"0")
         self.assertIsNone(self.step(.4,1))
-        self.assertEqual(self.step(.56,1),"3")
+        self.assertIsNone(self.step(.56,1))
         self.assertIsNone(self.step(1.2,1))
         self.assertIsNone(self.step(2,1))
         self.assertEqual(self.step(3,2),"0")
@@ -145,8 +149,10 @@ class FeedbackTests(unittest.TestCase):
     def test_failed_and_range(self):
         self.assertEqual(self.step(0,1,{"0":(4,0)}),"3")
         self.step(.1,1,{"3":(0,2)})
-        self.assertEqual(self.step(.3,1,{"0":(4,0),"3":(0,2)}),"4")
+        self.assertIsNone(self.step(.3,1,{"0":(4,0),"3":(0,2)}))
+        self.assertIsNone(self.step(.8,1,{"0":(4,0),"3":(0,2)}))
         self.assertEqual(self.r.failures["3"],1)
+        self.assertEqual(self.step(1,2,{"0":(4,0),"3":(0,2)}),"4")
     def test_target_gone(self):
         self.step(0,1)
         self.assertIsNone(self.step(.7,0))
@@ -161,7 +167,7 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(self.step(.05,1,{"0":(2,0),"3":(1,0)}),"3")
     def test_recorded_replay(self):
         self.assertEqual(self.step(100.55,52),"0")
-        self.assertEqual(self.step(101.11,52),"3")
+        self.assertIsNone(self.step(101.11,52))
         self.step(102.06,0)
         self.assertEqual(self.step(107.71,53),"0")
         self.step(108.11,0)

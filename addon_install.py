@@ -25,6 +25,12 @@ _STOCK = {
      "f7e702d9ac1d92a590cef4e8a1df01a55c042abfacef64d2156e45f79928d9f7"),
     ("d2a7f687111f8e320664abdec9f997e3955734e3ad3b46d412db1593f0edfb37",
      "f7e702d9ac1d92a590cef4e8a1df01a55c042abfacef64d2156e45f79928d9f7"),
+    # Verified stock v3.0.7 from the previous generated release ZIP.
+    ("0158cacbddebfe2c64791e1b441590d444ce3a15f2cc5a6ce30f59223c02f264",
+     "e3a992deb13a8b69178046d01ddc7c3f947d8ecdc64960f99906d3db85803b0b"),
+    # Actual stock v3.0.6 checkout, normalized LF SHA-256 pair.
+    ("d0124a313b31b4810a5d84019a902b3d6f086350698b83d8fc4aaefd649f6e7f",
+     "3264936e8884246a0c7309fde41f9fc374f684ee8376592877a53e6d25e27460"),
     # Verified local release candidate preceding the 3.0.6 client-picker layout change.
     ("d0124a313b31b4810a5d84019a902b3d6f086350698b83d8fc4aaefd649f6e7f",
      "8f0dd2a7daf1b7981c87774c1bf050f30a6d0813a6e99098d7967ef9efe515f6"),

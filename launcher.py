@@ -63,12 +63,56 @@ def save_report(path, report):
 def run(args=None):
     args = sys.argv[1:] if args is None else list(args)
     try:
+        if args and args[0]=="--preview-ui" and len(args)<=2:
+            # Isolated visual QA using the frozen app's real dashboard.
+            # No polling, game connection, physical input, updater, or user settings.
+            import tkinter as tk
+            from main import App
+
+            class PreviewApp(App):
+                def find(self):
+                    pass
+
+                def toggle(self, dry=False):
+                    pass
+
+            with tempfile.TemporaryDirectory() as td:
+                root=tk.Tk()
+                app=PreviewApp(root,data_home=Path(td),poll=False)
+                app.library.lang="ru"
+                app.redraw()
+                root.title("Testo Highlight v"+VERSION+" - UI preview")
+                app.info.set("UI preview: no game connection or input")
+                root.geometry("900x1000+20+20")
+                if len(args)==2:
+                    from preview_capture import capture
+                    def snapshot():
+                        try:
+                            capture(root,Path(args[1]))
+                        finally:
+                            app.close()
+                    root.after(750,snapshot)
+                else:
+                    root.after(90000,app.close)
+                root.mainloop()
+            return 0
         if args == ["--smoke"]:
             return 0 if diagnose()["ok"] else 1
         if len(args) == 2 and args[0] == "--diagnose":
             report = diagnose()
             save_report(args[1], report)
             return 0 if report["ok"] else 1
+        if args == ["--apply-update"] and getattr(sys, "frozen", False):
+            from updater import apply_staged_update
+            try:
+                apply_staged_update(sys.executable)
+            except Exception as exc:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(None,
+                    "Update failed: " + str(exc) + ". Previous files or recovery backup retained.",
+                    "Testo Highlight", 0x10)
+                return 1
+            return 0
         if len(args) == 2 and args[0] == "--export-addon":
             export_addon(args[1])
             return 0
@@ -83,6 +127,9 @@ def run(args=None):
         home = user_data_home()
         root = tk.Tk()
         app = App(root, data_home=home)
+        if getattr(sys, "frozen", False):
+            from updater import attach_update_ui
+            attach_update_ui(root, app)
         root.mainloop()
         return 0
     except Exception as exc:

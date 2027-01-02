@@ -1,4 +1,4 @@
-﻿import struct
+import struct
 from unittest import TestCase
 from unittest.mock import Mock, patch, call
 import highlight
@@ -14,6 +14,7 @@ class ActionTests(TestCase):
         self.assertIsNone(rules.decide(100,100,.451,"6",(0,0)))
         self.assertEqual(rules.decide(100,100,.466,"6",(0,0)),("dps","6"))
         self.assertEqual(rules.decide(30,100,.451,"6",(0,0)),("heal","9"))
+        rules.cast_timing=main.CastTiming(1,1,.2,2,.1)
         self.assertEqual(rules.decide(100,100,.1,"6",(1,1)),("kick","G"))
         rand.assert_called_once_with(0,15)
         self.app.rules=rules

@@ -156,7 +156,7 @@ class BarTests(unittest.TestCase):
         """)
         self.assertEqual(read(),(2,2))
         self.lua.execute("function issecretvalue(x) return x==true end")
-        self.assertEqual(read(),(2,2))
+        self.assertEqual(read(),(2,3))
         self.lua.execute("UnitChannelInfo=no")
         self.assertEqual(read(),(0,0))
         self.lua.execute("function UnitCastingInfo(u) if u=='target' then return 'Web Bolt',nil,nil,nil,nil,nil,nil,true end end")
@@ -174,16 +174,21 @@ class BarTests(unittest.TestCase):
         self.lua.execute(Path("TestoHighlight/TestoHighlight.lua").read_text())
         self.lua.execute("event(nil,'UNIT_SPELLCAST_START')")
         state=self.packet()[1]
-        self.assertEqual((state%16,state//16),(9,7))
-        self.lua.execute("event(nil,'UNIT_SPELLCAST_INTERRUPTIBLE')")
-        self.assertEqual(self.packet()[1]//16,5)
-        self.lua.execute("event(nil,'UNIT_SPELLCAST_NOT_INTERRUPTIBLE')")
-        self.assertEqual(self.packet()[1]//16,6)
-        self.lua.execute("event(nil,'PLAYER_TARGET_CHANGED')")
-        self.assertEqual(self.packet()[1]//16,0)
-        self.lua.execute("event(nil,'UNIT_SPELLCAST_EMPOWER_START')")
-        self.assertEqual(self.packet()[1]//16,11)
-        self.lua.execute("event(nil,'UNIT_SPELLCAST_EMPOWER_STOP')")
+        self.assertEqual((state%16,state//16),(9,0))
+        for event in ("UNIT_SPELLCAST_INTERRUPTIBLE","UNIT_SPELLCAST_NOT_INTERRUPTIBLE",
+                      "PLAYER_TARGET_CHANGED","UNIT_SPELLCAST_EMPOWER_START",
+                      "UNIT_SPELLCAST_EMPOWER_STOP"):
+            self.lua.execute(f"event(nil,'{event}')")
+            self.assertEqual(self.packet()[1]//16,0)
+        # The independent DPS API can fail while a real public target cast
+        # remains visible; the cast status still comes from the direct query.
+        self.lua.execute("""
+            function UnitCastingInfo(unit)
+                if unit=="target" then return "Actual",nil,nil,500,1500,nil,nil,false end
+            end
+        """)
+        self.assertEqual(divmod(self.packet()[1]//16,4),(1,1))
+        self.lua.execute("UnitCastingInfo=no; event(nil,'UNIT_SPELLCAST_STOP')")
         self.assertEqual(self.packet()[1]//16,0)
 
     def test_feedback_cooldown_range_and_events(self):

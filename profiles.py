@@ -9,7 +9,13 @@ DEFAULT = dict(version=25,rows=[],maximum="",dps=False,controls={"kick":[],"stun
 
 def upgrade(cfg):
     if cfg.get("version")==25:
-        return cfg.copy()
+        out=cfg.copy()
+        # Preserve every other preference. An explicit old retry setting can no
+        # longer disable the one-action guard; missing settings use safe defaults.
+        timing=out.get("control_timing")
+        if isinstance(timing,dict) and timing.get("single_action") is False:
+            out["control_timing"]={**timing,"single_action":True}
+        return out
     out=cfg.copy()
     out.pop("gcd",None)
     out.pop("unit",None)
@@ -71,7 +77,7 @@ class Library:
                     original=read_json(path)
                     cfg=upgrade(original)
                     if cfg!=original:
-                        backup=self.path/"legacy-pre-2.5"/path.name
+                        backup=self.path/("legacy-control-policy" if original.get("version")==25 else "legacy-pre-2.5")/path.name
                         backup.parent.mkdir(exist_ok=True)
                         if not backup.exists():
                             write_json(backup,original)
@@ -225,13 +231,13 @@ def buff_ids(profiles):
         for row in rows:
             if not isinstance(row,(list,tuple)) or len(row)!=5 or not row[0]:
                 continue
-            from conditions import split_estimate
+            from conditions import split_estimate, parse, numeric_id
             try:
-                value=split_estimate(row[4])[0].lstrip("!")
+                value=numeric_id(parse(split_estimate(row[4])[0]))
             except ValueError:
                 continue
-            if value.isdecimal() and len(value)<=10 and 0<int(value)<=2147483647:
-                ids.add(int(value))
+            if value is not None:
+                ids.add(value)
     return sorted(ids)
 
 

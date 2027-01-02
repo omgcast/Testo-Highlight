@@ -5,6 +5,7 @@ from pathlib import Path
 from tkinter import ttk
 from types import SimpleNamespace
 from messages import translate
+from delivery import VERSION
 
 PALETTES = {
     "dark": ("#0e1422","#171f30","#344259","#f1f6ff","#a8bbd6","#101727","#243c63","#335583","#2462d7","#ffffff","#85b7ff"),
@@ -164,14 +165,34 @@ class Dashboard:
     def __init__(self,a):
         self.a=a
         root=a.root
-        root.title("Testo Highlight")
-        root.resizable(False,False)
+        root.title("Testo Highlight v"+VERSION)
+        root.resizable(True,True)
         p=self.p=SimpleNamespace(**dict(zip(
             "bg card edge ink dim input button hover action on accent".split(),PALETTES[a.library.theme])))
         root.configure(bg=p.bg)
         t=a.t
-        self.body=body=tk.Frame(root,bg=p.bg,width=688)
-        body.pack(padx=16,pady=(8,14),fill="x")
+        self.container=tk.Frame(root,bg=p.bg)
+        self.container.pack(fill="both",expand=True)
+        self.page_canvas=tk.Canvas(self.container,bg=p.bg,highlightthickness=0,bd=0,yscrollincrement=28)
+        self.page_scroll=ttk.Scrollbar(self.container,orient="vertical",command=self.page_canvas.yview)
+        self.page_scroll.pack(side="right",fill="y")
+        self.page_xscroll=ttk.Scrollbar(self.container,orient="horizontal",command=self.page_canvas.xview)
+        self.page_canvas.pack(side="top",fill="both",expand=True)
+        self.page_canvas.configure(yscrollcommand=self.page_scroll.set,xscrollcommand=self.page_xscroll.set)
+        self.body=body=tk.Frame(self.page_canvas,bg=p.bg,width=688)
+        self.page_window=self.page_canvas.create_window(16,8,anchor="nw",window=body)
+        def page_size(event=None):
+            width=max(body.winfo_reqwidth(),self.page_canvas.winfo_width()-32)
+            self.page_canvas.itemconfigure(self.page_window,width=width)
+            self.page_canvas.configure(scrollregion=(0,0,width+32,body.winfo_reqheight()+22))
+            overflow=width+32>self.page_canvas.winfo_width()+1
+            if overflow and not self.page_xscroll.winfo_manager():
+                self.page_xscroll.pack(side="bottom",fill="x",before=self.page_canvas)
+            elif not overflow and self.page_xscroll.winfo_manager():
+                self.page_xscroll.pack_forget()
+        body.bind("<Configure>",page_size)
+        self.page_canvas.bind("<Configure>",page_size)
+        root.bind("<MouseWheel>",lambda event:self.page_canvas.yview_scroll(-1 if event.delta>0 else 1,"units"))
         a.fields=[]
         self.indicators=[]
         self.header()
@@ -182,7 +203,7 @@ class Dashboard:
         style.theme_use("clam")
         style.configure("Profile.TCombobox",foreground=p.ink,fieldbackground=p.input,background=p.button,
                         arrowcolor=p.ink,bordercolor=p.edge,padding=5)
-        style.map("Profile.TCombobox",fieldbackground=[("disabled",p.card)],foreground=[("disabled",p.dim)])
+        style.map("Profile.TCombobox",fieldbackground=[("disabled",p.card),("readonly",p.input)],foreground=[("disabled",p.dim),("readonly",p.ink)])
         root.option_add("*TCombobox*Listbox.background",p.input)
         root.option_add("*TCombobox*Listbox.foreground",p.ink)
         a.names=ttk.Combobox(row,textvariable=a.profile,values=sorted(a.library.names),width=21,
@@ -221,6 +242,20 @@ class Dashboard:
         a.search=self.btn(row,t("Подключить","Connect"),a.find,t("Подключиться к Firestorm при полном здоровье. End отменяет поиск.","Connect at full health. End cancels the search."))
         a.search.pack(side="right")
         self.label(row,a.signal,p.accent,9).pack(side="right",padx=9)
+        control=self.panel()
+        row=self.line(control)
+        self.label(row,t("КОНТРОЛЬ ЦЕЛИ","TARGET CONTROL"),p.accent,9,True).pack(side="left")
+        self.label(row,a.cast_status,p.accent,9).pack(side="right")
+        self.control_fields(control)
+
+        groups=self.line(control)
+        self.lists={}
+        self.bars={}
+        self.control_height=max(1,max((len(a.controls[name])+1)//2 for name in ("kick","stun")))
+        for name,title,tip in (
+            ("kick",t("Прерывания","Interrupts"),t("Кики только по подтверждённому сбиваемому касту. После отправки повторов нет.","Kick only confirmed interruptible casts. One control action per cast, no retries.")),
+            ("stun",t("Станы","Stuns"),t("В порядке приоритета перед отправкой. Повтор на тот же каст запрещён.","Priority fallback before dispatch only. No second action on the same cast."))):
+            self.control_list(groups,name,title,tip)
         panel=self.panel()
         row=self.line(panel)
         self.label(row,t("ЗАЩИТА","DEFENSE"),p.accent,9,True).pack(side="left")
@@ -241,25 +276,12 @@ class Dashboard:
         Tip(toggle,t("Использовать подсказку аддона в бою. При критическом HP защита важнее DPS.","Use the addon’s combat recommendation. Defenses take priority at critical HP."))
         toggle.pack(side="right",padx=12)
         a.fields.append(toggle)
-        control=self.panel()
-        row=self.line(control)
-        self.label(row,t("КОНТРОЛЬ ЦЕЛИ","TARGET CONTROL"),p.accent,9,True).pack(side="left")
-        self.label(row,a.cast_status,p.accent,9).pack(side="right")
-
-        groups=self.line(control)
-        self.lists={}
-        self.bars={}
-        self.control_height=max(1,max((len(group)+1)//2 for group in a.controls.values()))
-        for name,title,tip in (
-            ("kick",t("Прерывания","Interrupts"),t("Приоритет по номерам. Если каст продолжается, возможна одна запасная попытка.","In numerical order. If the cast continues, one backup attempt is allowed.")),
-            ("stun",t("Станы","Stuns"),t("Если прерывание невозможно или на КД. Иммунитет цели не проверяется.","Fallback when interrupts are unavailable. Target immunity is not checked."))):
-            self.control_list(groups,name,title,tip)
         row=self.line(body)
-        a.button=self.btn(row,"",a.toggle,t("Insert запускает отправку в активное окно игры. End останавливает.","Insert starts input in the active game window. End stops it."),True)
+        a.button=self.btn(row,"",a.toggle,t("Insert переключает управление. End или /thstop останавливает.","Insert toggles input in the active game window. End or /thstop stops it."),True)
         a.button.pack(side="left",fill="x",expand=True)
         a.test=self.btn(row,t("Тест без нажатий","Dry run"),lambda:a.toggle(True),t("Проверить выбор действий в журнале без отправки клавиш.","Log decisions without sending any keys."))
         a.test.pack(side="left",fill="x",expand=True,padx=(8,0))
-        self.label(row,t("End  /  Стоп","End  /  Stop"),p.dim,10,True).pack(side="right",padx=(15,2))
+        self.label(row,"End / /thstop",p.dim,10,True).pack(side="right",padx=(15,2))
         self.label(body,a.info,p.ink,10).pack(anchor="w",pady=7)
         panel=self.panel(0)
         head=self.line(panel)
@@ -330,11 +352,11 @@ class Dashboard:
     def fit(self):
         root=self.a.root
         root.update_idletasks()
-        limit=root.winfo_screenheight()-100
-        if root.winfo_reqheight()>limit:
+        limit=max(250,root.winfo_screenheight()-100)
+        if self.body.winfo_reqheight()+22>limit:
             self.a.log.configure(height=2)
             root.update_idletasks()
-        while root.winfo_reqheight()>limit:
+        while self.body.winfo_reqheight()+22>limit:
             if self.visible>1 and self.visible>=self.control_height:
                 self.visible-=1
                 self.canvas.configure(height=35*self.visible)
@@ -348,6 +370,9 @@ class Dashboard:
             else:
                 break
             root.update_idletasks()
+        self.page_canvas.configure(width=min(self.body.winfo_reqwidth()+32,max(300,root.winfo_screenwidth()-70)),
+                                   height=min(self.body.winfo_reqheight()+22,limit))
+        root.update_idletasks()
         if root.winfo_ismapped() and root.winfo_y()>=0 and root.winfo_y()+root.winfo_reqheight()>limit+40:
             root.geometry(f"+{max(0,root.winfo_x())}+{max(0,limit-root.winfo_reqheight())}")
 
@@ -401,6 +426,7 @@ class Dashboard:
             self.swatches[theme]=c
         self.language=self.btn(row,t("EN","RU"),lambda:a.appearance(None),t("Switch to English","Переключить на русский"),small=True)
         self.language.pack(side="left",padx=8)
+        self.label(row,"v"+VERSION,p.accent,10,True).pack(side="left",padx=10)
         self.status=self.label(row,"",p.accent,10,True)
         self.status.pack(side="right")
         Tip(self.status,t("Текущий режим. Нажатия отправляются только в активном режиме.","Current mode. Keys are sent only in Live mode."))
@@ -411,6 +437,10 @@ class Dashboard:
         busy=a.busy
         for field in a.fields+[a.test]:
             field.configure(state="disabled" if running or busy else "normal")
+        if not running and not busy:
+            for name in ("mode","priority"):
+                self.cast_widgets[name].configure(state="readonly")
+        self.cast_widgets["single_action"].configure(state="disabled")
         a.button.configure(text=t("Остановить   ·   End","Stop   ·   End") if running else t("Запуск   ·   Insert","Start   ·   Insert"),
                            state="disabled" if busy else "normal")
         a.search.configure(state="disabled" if busy or running else "normal",text=t("Поиск…","Searching…") if busy else t("Подключить","Connect"))
@@ -423,13 +453,84 @@ class Dashboard:
         elif a.source:
             status=t("Наблюдение","Monitoring")
         if a.offline:
-            a.root.title("Testo Highlight · "+t("Редактор профилей","Profile editor"))
+            a.root.title("Testo Highlight v"+VERSION+" · "+t("Редактор профилей","Profile editor"))
             a.search.pack_forget()
             a.button.master.pack_forget()
             a.signal.set("")
             a.info.set(t("Только профили. Подключение к игре и ввод отключены.","Profiles only. Game access and input are disabled."))
             status=t("Офлайн","Offline")
         self.status.configure(text="●   "+status)
+
+    def control_fields(self,parent):
+        """Visible settings, using controller-owned variables; Save/Start validates."""
+        from itertools import permutations
+        a,t,p=self.a,self.a.t,self.p
+        v=a.timing_fields
+        self.cast_widgets={}
+        def checkbox(row,label,key,tip):
+            w=tk.Checkbutton(row,text=label,variable=v[key],bg=p.card,fg=p.ink,
+                             selectcolor=p.input,activebackground=p.card,activeforeground=p.ink)
+            w.pack(side="left",padx=(0,10))
+            Tip(w,tip)
+            a.fields.append(w)
+            self.cast_widgets[key]=w
+        def field(row,label,key,tip,width=5):
+            text=self.label(row,label,p.dim,9)
+            text.pack(side="left",padx=(0,4))
+            Tip(text,tip)
+            w=self.entry(row,v[key],width,tip)
+            w.pack(side="left",padx=(0,9),ipady=2)
+            a.fields.append(w)
+            self.cast_widgets[key]=w
+        row=self.line(parent)
+        row.pack_configure(pady=(6,3))
+        checkbox(row,t("Окно каста","Cast window"),"enabled",t("Ограничить действие временем каста.","Restrict control to a cast-time window."))
+        field(row,t("От, с","From, s"),"minimum",t("Минимум от начала.","Minimum age from start."))
+        field(row,t("До, с","Until, s"),"maximum",t("Максимум от начала.","Maximum age from start."))
+        field(row,t("Запас, с","Margin, s"),"margin",t("Минимальный запас до конца каста.","Minimum remaining cast time."))
+        row=self.line(parent)
+        row.pack_configure(pady=3)
+        self.label(row,t("Тип","Type"),p.dim,9).pack(side="left",padx=(0,5))
+        mode=ttk.Combobox(row,values=(t("Все","All"),t("Только сбиваемые","Interruptible")),state="readonly",width=20,style="Profile.TCombobox")
+        mode.current(1 if v["mode"].get()=="interruptible" else 0)
+        mode.bind("<<ComboboxSelected>>",lambda _:v["mode"].set("interruptible" if mode.current()==1 else "all"))
+        mode.pack(side="left",padx=(0,10))
+        a.fields.append(mode)
+        self.cast_widgets["mode"]=mode
+        checkbox(row,t("Одно действие на каст","One action per cast"),"single_action",t("Защита всегда включена: не выполнять второе действие по тому же касту.","Safety guard is always on: never send another control action for the same cast."))
+        self.cast_widgets["single_action"].configure(state="disabled",disabledforeground=p.dim)
+        row=self.line(parent)
+        row.pack_configure(pady=3)
+        self.label(row,t("Приоритет","Priority"),p.dim,9).pack(side="left",padx=(0,5))
+        group={"kick":t("Кик","Kick"),"stun":t("Стан","Stun"),"aoe":"AOE"}
+        orders=list(permutations(("kick","stun","aoe")))
+        priority=ttk.Combobox(row,state="readonly",width=25,style="Profile.TCombobox",values=[" > ".join(group[k] for k in order) for order in orders])
+        priority.current(orders.index(tuple(v["priority"].get().split(","))))
+        priority.bind("<<ComboboxSelected>>",lambda _:v["priority"].set(",".join(orders[priority.current()])))
+        priority.pack(side="left",padx=(0,10))
+        a.fields.append(priority)
+        self.cast_widgets["priority"]=priority
+        self.label(row,t("АОЕ станы","AOE stuns"),p.dim,9).pack(side="left",padx=(0,5))
+        area=self.entry(row,a.aoe_text,14,t("Клавиши через запятую, по порядку.","Comma-separated bindings in priority order."))
+        area.pack(side="left",fill="x",expand=True,ipady=2)
+        a.fields.append(area)
+        self.cast_widgets["aoe"]=area
+        row=self.line(parent)
+        row.pack_configure(pady=(0,4))
+        self.label(row,t("Поля применяются при старте. Сохранить = записать в профиль.","Fields apply at Start. Save writes them to the profile."),p.dim,9).pack(side="left")
+        notice=self.label(row,"",p.accent,9)
+        notice.pack(side="right")
+        def validate():
+            try:
+                a.snapshot()
+            except (ValueError,TypeError,KeyError):
+                notice.configure(text=t("Проверьте поля","Invalid settings"),fg="#edaf4c")
+            else:
+                notice.configure(text=t("Готово","Valid"),fg=p.accent)
+        button=self.btn(row,t("Проверить","Validate"),validate,t("Проверить профиль, ничего не запуская.","Validate profile without starting input."),small=True)
+        button.pack(side="right",padx=4)
+        a.fields.append(button)
+        self.cast_widgets["validate"]=button
 
     def edit_control(self,name,index=None):
         a=self.a
@@ -518,12 +619,18 @@ class Dashboard:
             ("PROC",t("Подсветка способности","Spell activation"),t("Игра выделила способность. Для бесплатного Word of Glory начни с этой настройки. Подсветка не гарантирует нулевую стоимость.","The spell is highlighted. Start here for Word of Glory. A highlight does not guarantee a free cast.")),
             ("id",t("Баф активен","Buff active"),t("Введи ID или полное название бафа на языке игры, например Shield Block. Регистр не важен. Скрытый баф не подходит.","Enter the buff ID or full name in the game language, e.g. Shield Block. Case is ignored. Hidden buffs cannot match.")),
             ("!",t("Баф отсутствует","Buff absent"),t("ID или полное название на языке игры. Если баф скрыт, укажи его длительность для оценки или оставь секунды пустыми для пропуска.","Enter the ID or full name in the game language. If hidden, leave seconds blank to skip or enter the duration to estimate after a cast.")),
+            ("D",t("Дебафф активен","Debuff active"),t("ID или имя вредоносного эффекта.","Harmful aura ID or exact name.")),
+            ("!D",t("Дебафф отсутствует","Debuff absent"),t("Требует подтверждённого отсутствия. Например, Воздержанность (25771).","Requires verified absence, e.g. Forbearance (25771).")),
             ("S",t("Пошатывание","Stagger"),t("Минимум отложенного урона в процентах от максимального HP.","Minimum stagger damage as a percentage of maximum HP.")),
             ("S+",t("Пошатывание и подсветка","Stagger and activation"),t("Нужны и порог отложенного урона, и подсветка отвара.","Requires both the damage threshold and brew activation."))]
 
     def mode(self,value):
         if not value or value=="PROC":
             return value,""
+        if value.upper().startswith("!D"):
+            return "!D",value[2:].removeprefix("=")
+        if value.upper().startswith("D"):
+            return "D",value[1:].removeprefix("=")
         if value.startswith("S"):
             return ("S+" if "+" in value else "S"),value[1:].split("+")[0]
         if value.startswith("!"):
@@ -600,8 +707,8 @@ class Dashboard:
             code=modes[select.current()][0]
             v=arg.get().strip()
             b=code if code in ("","PROC") else ("S"+v+"+PROC" if code=="S+" else ("" if code=="id" else code)+v)
-            if code in ("id","!") and not v.isdecimal():
-                b=("!=" if code=="!" else "=")+v
+            if code in ("id","!","D","!D") and not v.isdecimal():
+                b=("" if code=="id" else code)+"="+v
             if code=="!" and duration.get().strip():
                 b+="@"+duration.get().strip()
             vals=[mana.get().strip(),holy.get().strip(),b]

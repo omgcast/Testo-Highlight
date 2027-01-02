@@ -1,63 +1,71 @@
 # Testo Highlight
 
-[Download ZIP / Скачать ZIP](https://github.com/omgcast/Testo-Highlight/releases/download/v3.0.6/Testo-Highlight-3.0.6-Win64.zip) · [EN](#en) · [RU](#ru) · [Releases](https://github.com/omgcast/Testo-Highlight/releases)
+[Download / Скачать ZIP](https://github.com/omgcast/Testo-Highlight/releases/latest) · [English](#en) · [Русский](#ru)
 
-Windows x64 · Firestorm 12.0.7 · `WoW.exe` / `WoW 12.0.7 - Firestorm.exe`
+Windows x64 · Firestorm 12.0.7
 
 ## EN
 
-Monitors HP and sends keys for defenses, interrupts and assisted combat. 
+### Installation
 
-1. Extract the entire ZIP and run `Testo Highlight.exe`. Under **Profile → WoW client**, click **Choose WoW.exe** and select the game executable. The app installs the bundled addon automatically.
-2. Restart WoW, enable Testo Highlight and type `/thp` in game. Check that it reports 3.0.6.
-3. Enable Assisted Highlight and **DPS**. Put abilities on a visible standard action bar. Bind the buttons directly to letters, digits, F1–F12, `-` or `=` without modifiers.
-4. At full health, enter your exact maximum HP and click **Connect**. Use **Dry run** first. Focus WoW, close chat, target a training dummy and start combat manually. Check the log before enabling input. Save defense and control rules in a named profile.
+1. Extract the entire release ZIP. Run `Testo Highlight.exe` (v3.0.8 should be visible in the title).
+2. In **Profile → WoW client**, click **Choose WoW.exe** and select the game's executable. This installs the bundled addon.
+3. Restart the game, enable Testo Highlight, and type `/thp` in chat. Check addon version 3.0.8.
+4. Enable Assisted Highlight if using DPS. Put abilities on visible standard action bars and bind the keys.
+5. At full health, enter exact maximum HP and click **Connect**. Try **Dry run** first and check Activity. Start only after the configuration is correct.
 
-### No DPS or Hidden bar
+### Target Control
 
-A visible icon can have a key assigned to a different button. In chat, check keys 2–4 with the command below. No extra addon is required.
+The controls are on the main screen, above Defense.
 
-```lua
-/run for i=2,4 do print(i,GetBindingAction(tostring(i),true)) end
-```
+- **Cast window**: off = no extra delay; on = use **From** and **Until**, measured in seconds from cast start (default 0.5–0.9).
+- **Margin**: minimum spare time before the cast ends.
+- **Type**: All or Interruptible. A kick requires a confirmed interruptible cast. Stuns and AOE require a confirmed active cast, and follow the chosen priority.
+- Enter kick and targeted stun keys in their lists. Enter AOE stun keys separated by commas, in order.
+- **One action per cast** is always enabled. No second control key is sent for the same cast, even if the first fails. Without fresh, readable cast timing, controls are skipped.
+- **Validate** checks the settings without sending input. **Save** stores them in the selected profile; **Save as** makes a copy.
 
-- For slots 2–4 on the main bar, expect `ACTIONBUTTON2`, `ACTIONBUTTON3`, `ACTIONBUTTON4`.
-- `CLICK BT4Button2:Keybind` points to Bartender4. Save your bindings, disable Bartender4 for a test, reload the UI and rebind the affected keys to the standard buttons in WoW. Run the check again.
-- If the bindings match, check the active bar page and compare the spell ID in `/thp` with the spell on that button. A hidden copy does not mean you need to enable bar 8. Test with the spell directly from the spellbook.
+### Defense
 
-**No window?** Run `Diagnostics.cmd` from the extracted folder. It reports an exit code and, if available, the path to an offline JSON report. For in-game issues use `/thp` and the app log.
+Each row combines its HP threshold with the other selected conditions. For abilities blocked by Forbearance, select **Debuff absent**, enter ID 25771, and set the required HP threshold. Unknown debuff absence does not pass the rule.
+
+### Keys and updates
+
+Insert toggles control; End stops it. In-game commands `/thstop` and `/thp stop` only stop.
+
+The packaged app checks GitHub on startup. A newer stable release is offered only when its package can be verified. Confirm the download and restart; the previous EXE is kept as a backup. Use **Choose WoW.exe** to install the updated bundled addon, then reload the game UI. After /reload, stop and Connect again.
+
+If DPS or a control key is not recognized, check the standard bar, its active page and the binding in `/thp`. Run `Diagnostics.cmd` for offline diagnostics. Profiles and logs normally live in `%LOCALAPPDATA%\Testo Highlight`; existing writable portable profiles remain next to the EXE.
 
 ## RU
 
-Следит за HP и нажимает клавиши защиты, прерываний и подсвеченных способностей. 
+### Установка
 
-1. Распакуйте весь ZIP и запустите `Testo Highlight.exe`. Под профилем в строке **Клиент WoW** нажмите **Выбрать WoW.exe** и укажите игровой EXE. Программа сама установит аддон.
-2. Перезапустите WoW, включите Testo Highlight и введите в игре `/thp`. Проверьте версию 3.0.6.
-3. Включите подсветку рекомендуемых способностей в игре и **DPS** в программе. Поместите способности на видимую стандартную панель. Назначьте кнопкам буквы, цифры, F1–F12, `-` или `=` без модификаторов.
-4. При полном здоровье введите точный максимум HP и нажмите **Подключить**. Запустите **Тест без нажатий**. Вернитесь в игру, закройте чат, выберите манекен и начните бой вручную. Проверьте журнал перед включением ввода. Правила защиты и контроля сохраните в отдельном профиле.
+1. Распакуйте ZIP целиком. Запустите `Testo Highlight.exe` (в заголовке должна быть версия 3.0.8).
+2. В разделе **Профиль → Клиент WoW** нажмите **Выбрать WoW.exe** и укажите EXE игры. Встроенный аддон будет установлен.
+3. Перезапустите игру, включите Testo Highlight и введите `/thp` в чате. Проверьте версию аддона 3.0.8.
+4. Для DPS включите Assisted Highlight. Разместите способности на видимых стандартных панелях и назначьте клавиши.
+5. На полном здоровье введите точное максимальное HP и нажмите **Подключить**. Сначала воспользуйтесь **Тестом без нажатий** и посмотрите журнал. Запускайте управление после проверки настроек.
 
-### Нет атак или «Панель скрыта»
+### Контроль цели
 
-Даже если значок виден, клавиша может быть назначена другой кнопке. Для проверки клавиш 2–4 вставьте команду в чат. Дополнительный аддон не нужен.
+Все настройки на основном экране, над разделом защиты.
 
-```lua
-/run for i=2,4 do print(i,GetBindingAction(tostring(i),true)) end
-```
+- **Окно каста**: выключено — без дополнительной задержки; включено — используйте поля **От** и **До** в секундах от начала каста (по умолчанию 0,5–0,9).
+- **Запас**: минимальное оставшееся время до конца каста.
+- **Тип**: Все или Только сбиваемые. Кик требует подтверждённого сбиваемого каста. Станы и АОЕ работают только по подтверждённому активному касту, в выбранном порядке приоритета.
+- Клавиши кика и таргетных станов указываются в своих списках. Клавиши АОЕ станов — через запятую, по порядку.
+- **Одно действие на каст** всегда включено. Повторной попытки на тот же каст нет, даже если первое действие не сработало. Без свежих доступных данных о длительности каста контроль пропускается.
+- **Проверить** проверяет настройки без нажатий. **Сохранить** записывает их в выбранный профиль, **Сохранить как** создаёт копию.
 
-- Для кнопок 2–4 основной панели ожидаются `ACTIONBUTTON2`, `ACTIONBUTTON3`, `ACTIONBUTTON4`.
-- `CLICK BT4Button2:Keybind` указывает на Bartender4. Сохраните привязки, временно отключите Bartender4, выполните `/reload` и заново назначьте проблемные клавиши стандартным кнопкам в настройках WoW. Повторите проверку.
-- Если привязки совпадают, проверьте текущую страницу панели и ID способности из `/thp`. Аддон мог найти скрытую копию. Включать панель 8 наугад не нужно. Для проверки перетащите саму способность из книги заклинаний на нужную кнопку.
+### Защита
 
-**Окно не открывается?** Запустите `Diagnostics.cmd` из распакованной папки. Он покажет код выхода и путь к файлу JSON, если отчёт создан. Для проверки связи с игрой используйте `/thp` и журнал программы.
+В одной строке одновременно проверяются порог HP и выбранные условия. Для способностей, заблокированных Воздержанностью, выберите **Дебафф отсутствует**, ID 25771, и нужный порог HP. Если отсутствие дебаффа неизвестно, правило пропускается.
 
-### Files / Файлы
+### Клавиши и обновление
 
-New profiles and logs / Новые профили и журналы — `%LOCALAPPDATA%\Testo Highlight`. Existing writable local profiles stay beside the EXE. Старые локальные профили остаются рядом с EXE, если папка доступна для записи.
+Insert переключает управление, End останавливает. Команды в игре `/thstop` и `/thp stop` только останавливают.
 
-Build / Сборка — Windows x64, Python 3.14
+Приложение при запуске проверяет GitHub. Новая стабильная версия предлагается, если пакет можно проверить. Подтвердите скачивание и перезапуск; предыдущий EXE остаётся в резервной копии. Чтобы обновить встроенный аддон в игре, нажмите **Выбрать WoW.exe**, затем перезагрузите интерфейс игры. После /reload остановите управление и нажмите Подключить заново.
 
-```bat
-py -3.14 -m venv venv
-venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-build.cmd
-```
+Если DPS или клавиша контроля не определяется, проверьте стандартную панель, её активную страницу и бинды в `/thp`. Для диагностики без игры запустите `Diagnostics.cmd`. Профили и журналы обычно хранятся в `%LOCALAPPDATA%\Testo Highlight`; существующие переносимые профили с доступом на запись остаются рядом с EXE.

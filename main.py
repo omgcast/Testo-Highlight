@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import simpledialog
 import dashboard
 import conditions
+from interrupts import CastTiming, ControlSettings
 from profiles import Library, DEFAULT, export_buffs
 from messages import translate
 import sys
@@ -40,12 +41,16 @@ def control_key(text):
 
 
 class Rules:
-    def __init__(self, rows, controls=None):
+    def __init__(self, rows, controls=None, control_timing=None):
+        self.control_settings=ControlSettings.from_config(control_timing)
+        self.cast_timing=None
         self.rows=[]
         self.row_numbers=[]
         self.estimates={}
         self.names={}
         self.names_complete=None
+        self.debuff_complete=None
+        self.debuff_names_complete=None
         self.aura_since={}
         self.last_event={}
         for number,(key,hp,mana,holy,buff) in enumerate(rows,1):
@@ -54,7 +59,7 @@ class Rules:
             below=str(holy).strip().startswith("<")
             buff,duration=conditions.split_estimate(buff)
             condition=conditions.parse(buff)
-            if buff.startswith(('=','!=')):
+            if conditions.is_named(condition):
                 self.names[number]=buff.split('=',1)[1]
             if duration:
                 self.estimates[number]=(control_key(key),-condition,duration)
@@ -129,8 +134,8 @@ class Rules:
                 self.failures[key]=count
                 self.until[key]=start+2**count
                 note(("Клиент отклонил · " if changed else "Нет подтверждения · ")+key)
-                if serial and serial==cast[0]:
-                    self.blocked_until=min(self.blocked_until,start+.28)
+                # A failure/backoff is recorded for the skill, not permission
+                # to dispatch a second control against the same cast.
             else:
                 continue
             del self.pending[key]
@@ -158,17 +163,25 @@ class Rules:
 
     def control(self,now,cast):
         serial,kind=cast
+        timing=self.cast_timing
+        if not isinstance(timing,CastTiming) or not timing.valid_at(now,cast):
+            return
+        if not 1<=serial<=1000000:
+            return
         if serial!=self.serial:
+            # Reject an old/replayed serial while still accepting normal
+            # forward jumps and the addon's documented wrap-around.
+            if self.serial and not 0<(serial-self.serial)%1000000<500000:
+                return
             self.serial=serial
+            self.handled=None
             self.tried.clear()
-        if not serial or self.handled==serial or kind not in (1,2,3):
+        if self.handled==serial or now<self.blocked_until:
             return
-        if len(self.tried)>=2 or now<self.blocked_until:
+        if not self.control_settings.allows(now,cast,timing):
             return
-        for name in (("kick","stun") if kind!=2 else ("stun",)):
+        for name in self.control_settings.groups(kind):
             for key in self.controls.get(name,()):
-                if key in self.tried:
-                    continue
                 blocked=self.blocked(key,now)
                 if not blocked:
                     return name,key
@@ -180,11 +193,14 @@ class Rules:
         mana,holy,buffs=self.resources
         for index,(key,threshold,m,h,b) in zip(self.row_numbers,self.rows):
             flags=self.observed.get(key,(0,0))[0]
-            label=f"!{-b}" if isinstance(b,int) and b<0 else str(b or "")
+            number=conditions.numeric_id(b)
+            label=(("!" if b<0 else "")+("D" if conditions.is_debuff(b) else "")+str(number)
+                   if number is not None else str(b or ""))
             effect=self.names.get(index,label.lstrip("!"))
-            complete=self.names_complete if index in self.names else self.complete
+            complete=conditions.completeness(b,self.complete,self.names_complete,
+                                               self.debuff_complete,self.debuff_names_complete)
             if index in self.names:
-                label=("!" if b<0 else "")+effect
+                label=("!" if b<0 else "")+("D=" if conditions.is_debuff(b) else "")+effect
             reason=""
             if hp*100>maximum*threshold:
                 reason=f"HP > {threshold}%"
@@ -196,8 +212,12 @@ class Rules:
                 reason=f"Holy ≥ {-h}" if holy>=-h else "доступность не подтверждена"
             elif h is not None and h>=0 and holy<h:
                 reason=f"Holy < {h}"
-            elif index in self.names and complete is None:
+            elif (index in self.names or conditions.is_debuff(b)) and complete is None:
                 reason="Обнови Testo Highlight и введи /reload"
+            elif (conditions.is_debuff(b) and b<0
+                  and any(other!=key and condition==b and other in self.pending
+                          for other,_,_,_,condition in self.rows)):
+                reason="Shared debuff: waiting for confirmation"
             elif index in self.estimates and not complete and -b not in buffs:
                 duration=self.estimates[index][2]
                 since=self.aura_since.get(-b)
@@ -257,11 +277,14 @@ class Rules:
             self.reason="Ожидание готовности или условий"
 
     def sent(self,kind,key,cast,now,*,simulate=False):
-        control=kind in ("kick","stun")
+        control=kind in ("kick","stun","aoe")
         if control:
             self.tried.add(key)
             self.blocked_until=now+.55
-            if simulate:
+            # Once input has been dispatched, neither a failed response nor
+            # a missing acknowledgment permits another control on this cast.
+            if cast[0]:
+                self.serial=cast[0]
                 self.handled=cast[0]
         else:
             self.last_heal=kind=="heal"
@@ -304,6 +327,8 @@ class App:
         self.info=dashboard.Line(self,"Восстанови полное здоровье и нажми «Подключить».")
         self.controls={}
         self.previous_cast=(0,0)
+        self.stop_sequence=None
+        self.cast_guard=(0,None)
         self.cast_status=dashboard.Line(self,"")
         warning=None
         try:
@@ -338,34 +363,63 @@ class App:
         except (ValueError,TypeError,AttributeError):
             raise ValueError("Проверь клавишу, HP, ману, силу Света и ID бафа") from None
         try:
+            names=("kick","stun","aoe") if "aoe" in cfg.get("controls",{}) else ("kick","stun")
             controls={name:[[key.strip().upper()] for key, in cfg.get("controls",{}).get(name,[[""]])]
-                      for name in ("kick","stun")}
-            Rules(rows,controls)
+                      for name in names}
+            settings=ControlSettings.from_config(cfg.get("control_timing"))
+            Rules(rows,controls,cfg.get("control_timing"))
         except (ValueError,TypeError,AttributeError):
             raise ValueError("Проверь клавиши контроля") from None
-        return dict(version=25,maximum=maximum,rows=rows,dps=bool(cfg.get("dps",True)),controls=controls)
+        result=dict(version=25,maximum=maximum,rows=rows,dps=bool(cfg.get("dps",True)),controls=controls)
+        if "control_timing" in cfg:
+            result["control_timing"]=settings.to_config()
+        return result
 
     def snapshot(self):
-        return self.checked(dict(maximum=self.maximum.get(),dps=self.dps.get(),
-                                 controls={k:[[v.get() for v in row] for row in group] for k,group in self.controls.items()},
-                                 rows=[[v.get() for v in row] for row in self.rows]))
+        cfg=dict(maximum=self.maximum.get(),dps=self.dps.get(),
+                 controls={k:[[v.get() for v in row] for row in group] for k,group in self.controls.items()
+                           if k!="aoe" or any(row[0].get().strip() for row in group)},
+                 rows=[[v.get() for v in row] for row in self.rows])
+        raw={k:v.get() for k,v in self.timing_fields.items()}
+        raw["priority"]=raw["priority"].split(",")
+        try:
+            settings=ControlSettings.from_config(raw).to_config()
+        except ValueError:
+            raise ValueError("Invalid control timing: check From / Until / Safety margin") from None
+        if self.control_timing is not None or settings!=ControlSettings.from_config().to_config():
+            cfg["control_timing"]=settings
+        area=[[k.strip()] for k in self.aoe_text.get().split(",") if k.strip()]
+        if area:
+            cfg["controls"]["aoe"]=area
+        else:
+            cfg["controls"].pop("aoe",None)
+        return self.checked(cfg)
 
     def apply(self,cfg):
         self.config=cfg.copy()
+        self.control_timing=cfg.get("control_timing")
         self.controls={name:[self.make_row(row) for row in group]
                        for name,group in cfg["controls"].items()}
+        self.controls.setdefault("aoe",[])
+        timing=ControlSettings.from_config(self.control_timing).to_config()
+        self.timing_fields={k:(tk.BooleanVar(self.root,value=v) if isinstance(v,bool)
+                               else tk.StringVar(self.root,value=",".join(v) if isinstance(v,list) else v))
+                            for k,v in timing.items()}
+        self.aoe_text=tk.StringVar(self.root,value=", ".join(row[0].get() for row in self.controls["aoe"]))
         self.maximum.set(cfg["maximum"])
         self.dps.set(cfg["dps"])
         self.rows=[self.make_row(row) for row in cfg["rows"]]
 
     def redraw(self):
         pos=self.view.canvas.yview()[0]
-        self.view.body.destroy()
+        page=self.view.page_canvas.yview()[0]
+        self.view.container.destroy()
         self.cast_status.set(self.cast_status.raw)
         self.info.set(self.info.raw)
         self.signal.set(self.signal.raw)
         self.view=dashboard.Dashboard(self)
         self.view.canvas.yview_moveto(pos)
+        self.view.page_canvas.yview_moveto(page)
 
     def appearance(self,theme):
         if theme:
@@ -476,8 +530,26 @@ class App:
         self.log.yview_moveto(1)
 
     def stop(self):
+        # Keep dispatch history for this telemetry connection through pause/resume.
+        # A dry run never overwrites the history of real input.
+        if isinstance(self.rules,Rules) and not self.dry:
+            self.cast_guard=(self.rules.serial,self.rules.handled)
         self.rules=None
         self.view.sync()
+
+    def observe_stop(self,signal):
+        """An in-game stop is an edge, never a retained start command."""
+        seq=getattr(signal,"stop_sequence",None)
+        if type(seq) is not int or seq<0:
+            return False
+        previous=getattr(self,"stop_sequence",None)
+        self.stop_sequence=seq
+        if type(previous) is int and seq>previous:
+            if self.rules:
+                self.stop()
+                self.note("Stop: /thstop")
+                return True
+        return False
 
     def toggle(self, dry=False):
         if self.rules:
@@ -495,7 +567,8 @@ class App:
             return
         try:
             cfg=self.snapshot()
-            self.rules=Rules(cfg["rows"],cfg["controls"])
+            self.rules=Rules(cfg["rows"],cfg["controls"],cfg.get("control_timing"))
+            self.rules.serial,self.rules.handled=self.cast_guard
             if not self.source.highlight or not isinstance(self.source.highlight.feedback,dict):
                 self.rules=None
                 self.note("Нужен Testo Highlight 3.0 · /reload и подключись заново")
@@ -527,6 +600,8 @@ class App:
         if self.busy or self.rules:
             return
         self.source = self.last = self.previous_hint = None
+        self.stop_sequence=None
+        self.cast_guard=(0,None)
         self.cast_status.set("")
         self.view.telemetry(None)
         self.signal.set("DPS · ожидание подключения")
@@ -631,6 +706,8 @@ class App:
             self.last = hp,maximum
         signal = self.source.highlight
         suggested = signal.sample(self.game) if signal else None
+        if signal:
+            App.observe_stop(self,signal)
         detail = getattr(signal, "detail", "")
         diagnostic = signal.status if signal else ""
         if isinstance(detail, str) and detail:
@@ -659,6 +736,9 @@ class App:
             self.rules.resources=signal.resources
             self.rules.complete,self.rules.stagger=signal.complete,signal.stagger
             self.rules.names_complete=getattr(signal,"names_complete",None)
+            self.rules.debuff_complete=getattr(signal,"debuff_complete",None)
+            self.rules.debuff_names_complete=getattr(signal,"debuff_names_complete",None)
+            self.rules.cast_timing=getattr(signal,"cast_timing",None)
             self.rules.observe(now,signal.feedback,cast,self.note)
         if not self.game.focused():
             self.offline_since=None
@@ -697,6 +777,7 @@ class App:
             elif suggested and self.dps.get():
                 self.info.set(mode+" · приоритет лечения или занятая клавиша")
             return
+        rules=self.rules
         kind,choice=decision
         rejection="модификатор или клавиша уже нажаты"
         stopped=False
@@ -704,7 +785,7 @@ class App:
         def active():
             nonlocal stopped
             stopped=keys.is_key_down(keys.STOP_VK)
-            return not stopped and self.game.focused()
+            return not stopped and self.rules is rules and self.game.focused()
 
         def ready():
             nonlocal rejection
@@ -716,6 +797,9 @@ class App:
             if not latest or self.source.maximum!=maximum:
                 return False
             current=signal.sample(self.game) if signal else None
+            if App.observe_stop(self,signal):
+                rejection="Stop: /thstop"
+                return False
             rejection=signal.status
             if signal and signal.status in ("Ввод заблокирован","Нет связи с аддоном","Идёт каст","Вне боя"):
                 return False
@@ -725,8 +809,11 @@ class App:
             self.rules.resources=signal.resources
             self.rules.complete,self.rules.stagger=signal.complete,signal.stagger
             self.rules.names_complete=getattr(signal,"names_complete",None)
+            self.rules.debuff_complete=getattr(signal,"debuff_complete",None)
+            self.rules.debuff_names_complete=getattr(signal,"debuff_names_complete",None)
+            self.rules.cast_timing=getattr(signal,"cast_timing",None)
             self.rules.observe(time.monotonic(),signal.feedback,updated,self.note)
-            if kind in ("kick","stun"):
+            if kind in ("kick","stun","aoe"):
                 rejection="каст изменился"
                 if updated!=cast or not isinstance(signal.feedback,dict):
                     return False
@@ -739,8 +826,12 @@ class App:
 
         sent=self.dry or keys.send_binding(choice,ready,active=active)
         if stopped:
+            if sent and kind in ("kick","stun","aoe") and not self.dry:
+                rules.handled=cast[0]
             self.stop()
             self.note("Стоп по End")
+            return
+        if self.rules is not rules:
             return
         if sent:
             self.rules.sent(kind,choice,cast,now,simulate=self.dry)
@@ -750,7 +841,7 @@ class App:
             if kind=="dps":
                 self.explain("dps",None)
             action = "Тест" if self.dry else "Отправлено"
-            label = {"dps":"DPS","heal":"Защита","kick":"Прерывание","stun":"Стан"}[kind]
+            label = {"dps":"DPS","heal":"Защита","kick":"Прерывание","stun":"Стан","aoe":"AOE stun"}[kind]
             why=" · "+(self.rules.match if kind=="heal" else
                 f"Assisted · {signal.spell}" if kind=="dps" else f"{description} #{cast[0]}")
             self.note(f"{action} · {label} {choice}{why} · {hp} HP ({pct:.1f}%)")
