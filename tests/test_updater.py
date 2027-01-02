@@ -138,6 +138,54 @@ class DownloadInstallTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), b"private profile data")
         updater.discard_stage(stage, self.root)
 
+    def test_ordinary_alias_is_canonicalized(self):
+        # Windows runner Temp may contain an 8.3 directory alias. Simulate
+        # the old absolute-vs-resolved spelling disagreement, without
+        # pretending a symlink is safe or changing the actual file identity.
+        with patch.object(Path, "absolute", return_value=self.root / "SHORT~1" / updater.EXE):
+            self.assertEqual(updater.valid_install(self.target), self.target.resolve())
+
+    def test_short_windows_directory_alias_if_available(self):
+        import ctypes
+        import os
+        if os.name != "nt":
+            self.skipTest("Windows short names")
+        directory = self.root / "Long directory name for update"
+        directory.mkdir()
+        target = directory / updater.EXE
+        target.write_bytes(b"MZprevious")
+        buf = ctypes.create_unicode_buffer(32768)
+        count = ctypes.windll.kernel32.GetShortPathNameW(str(directory),buf,len(buf))
+        if not count or count>=len(buf):
+            self.skipTest("Volume does not expose a short alias")
+        alias = Path(buf.value) / updater.EXE
+        if alias == target:
+            self.skipTest("8.3 aliases disabled for this path")
+        self.assertEqual(updater.valid_install(alias),target.resolve())
+        archive = package(self.source)
+        stage = updater.prepare_update(alias,self.release(archive),client=Client(archive),smoke=lambda _: None)
+        self.assertEqual(stage.parent,target.resolve().parent)
+        updater.discard_stage(stage,directory)
+
+    def test_reparse_parent_and_traversal_still_rejected(self):
+        import stat
+        from types import SimpleNamespace
+        original = Path.lstat
+        def reparse(path):
+            info = original(path)
+            if path == self.root:
+                return SimpleNamespace(st_mode=info.st_mode,
+                                       st_file_attributes=getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400))
+            return info
+        with patch.object(Path,"lstat",reparse), self.assertRaises(updater.UpdateError):
+            updater.valid_install(self.target)
+        # A real, existing file spelled through a parent component is rejected.
+        nested=self.root / "nested"
+        nested.mkdir()
+        with self.assertRaises(updater.UpdateError):
+            updater.valid_install(nested / ".." / updater.EXE)
+        self.assertEqual(self.target.read_bytes(),b"MZprevious")
+
     def test_corrupt_download_rejected_without_touching_files(self):
         archive = package(self.source)
         release = self.release(archive)
@@ -210,7 +258,7 @@ class DownloadInstallTests(unittest.TestCase):
                                        smoke=lambda _: None)
         with patch("updater.launch_checked") as start:
             updater.apply_staged_update(stage / "update-helper.exe")
-            start.assert_called_once_with(self.target)
+            start.assert_called_once_with(self.target.resolve())
         self.assertEqual(self.target.read_bytes(), b"MZcandidate")
         backups = list(self.root.glob(updater.EXE + ".previous-*"))
         self.assertEqual(len(backups), 1)
@@ -226,7 +274,7 @@ class DownloadInstallTests(unittest.TestCase):
         with patch("updater.start_detached") as restart:
             with self.assertRaises(updater.UpdateError):
                 updater.apply_staged_update(stage / "update-helper.exe")
-            restart.assert_called_once_with(self.target)
+            restart.assert_called_once_with(self.target.resolve())
         self.assertEqual(self.target.read_bytes(), b"MZprevious")
 
 

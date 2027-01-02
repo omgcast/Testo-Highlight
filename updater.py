@@ -182,12 +182,48 @@ def extract_candidate(archive, candidate, release):
     return sha256_file(candidate)
 
 
+def plain_existing(path, error):
+    """Canonicalize ordinary Windows aliases, but reject redirected components.
+
+    Windows resolve() expands short (8.3) names and normalizes drive/path
+    spelling. String inequality is therefore not evidence of a link.
+    Check every original and canonical component without following its final
+    link, including junctions and other reparse points.
+    """
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts:
+        raise UpdateError(error)
+
+    def inspect(parts):
+        for part in parts:
+            info = part.lstat()
+            if (stat.S_ISLNK(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0)
+                    & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+                raise UpdateError(error)
+
+    try:
+        inspect((*reversed(path.parents), path))
+        resolved = path.resolve(strict=True)
+        inspect((*reversed(resolved.parents), resolved))
+        if not path.samefile(resolved):
+            raise UpdateError(error)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if isinstance(exc, UpdateError):
+            raise
+        raise UpdateError(error) from exc
+    return resolved
+
+
 def valid_install(exe):
+    error = "This executable location is not supported for updates"
     exe = Path(exe)
-    if (exe.name != EXE or not exe.is_file() or exe.is_symlink() or
-            exe.resolve() != exe.absolute()):
-        raise UpdateError("This executable location is not supported for updates")
-    return exe.resolve()
+    if exe.name != EXE:
+        raise UpdateError(error)
+    exe = plain_existing(exe, error)
+    if exe.name.casefold() != EXE.casefold() or not exe.is_file():
+        raise UpdateError(error)
+    return exe
 
 
 def child_env(extra=None):
@@ -245,10 +281,12 @@ def prepare_update(exe, release, client=None, smoke=isolated_smoke):
 
 
 def discard_stage(stage, parent):
-    stage, parent = Path(stage), Path(parent).resolve()
-    if (stage.parent.resolve() != parent or not stage.name.startswith(STAGE_PREFIX) or
-            stage.is_symlink() or stage.resolve().parent != parent):
-        raise UpdateError("Invalid staging directory")
+    error = "Invalid staging directory"
+    stage = plain_existing(stage, error)
+    parent = plain_existing(parent, error)
+    if (stage.parent != parent or not stage.name.startswith(STAGE_PREFIX)
+            or not stage.is_dir()):
+        raise UpdateError(error)
     shutil.rmtree(stage, ignore_errors=True)
 
 
@@ -306,11 +344,12 @@ def launch_checked(target):
 
 
 def apply_staged_update(helper):
-    helper = Path(helper).resolve(strict=True)
+    error = "Invalid updater helper location"
+    helper = plain_existing(helper, error)
     stage = helper.parent
-    if (helper.name != "update-helper.exe" or not stage.name.startswith(STAGE_PREFIX) or
-            stage.is_symlink() or stage.resolve() != stage.absolute()):
-        raise UpdateError("Invalid updater helper location")
+    if (helper.name != "update-helper.exe" or not stage.name.startswith(STAGE_PREFIX)
+            or not helper.is_file()):
+        raise UpdateError(error)
     path = stage / "plan.json"
     if path.is_symlink() or path.stat().st_size > 4096:
         raise UpdateError("Invalid staged update")
